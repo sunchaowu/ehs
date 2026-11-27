@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git push origin platform-skeleton 2>&1 | tail -20)",
+      "Bash(ls -la ~/.git-credentials 2>&1; echo \"---content hosts---\"; sed -E 's|//[^@]*@|//***@|' ~/.git-credentials 2>/dev/null)",
+      "Read(//home/sam/**)",
+      "Bash(ssh-keygen -t ed25519 -C \"ehs-sync\" -f ~/.ssh/id_ed25519 -N \"\" -q && echo \"---PUBLIC KEY---\" && cat ~/.ssh/id_ed25519.pub)"
+    ]
+  }
+}
