@@ -17,7 +17,8 @@ import {
   visualLocate,
   workflowPathForTarget,
 } from "../src/test-runner.mjs";
-import { databaseUrl, gatewayUrl, parseDockerPort, proxyToProject, reconcileProject, runTestJob } from "../src/node-agent-template.mjs";
+import { databaseUrl, entryRequestTrusted, gatewayUrl, parseDockerPort, proxyToProject, reconcileProject, runTestJob } from "../src/node-agent-template.mjs";
+import { entrySignatureHeaders } from "../src/gateway-signature.ts";
 
 const temporary = [];
 
@@ -27,6 +28,7 @@ afterEach(async () => {
   delete process.env.PLATFORM_NODE_GATEWAY_PORT;
   delete process.env.PLATFORM_NODE_GATEWAY_URL;
   delete process.env.PLATFORM_NODE_ADDRESS;
+  delete process.env.PLATFORM_GATEWAY_SECRET;
   for (const directory of temporary.splice(0)) {
     await rm(directory, { recursive: true, force: true });
   }
@@ -360,6 +362,112 @@ describe("project entry gateway", () => {
     expect(state.headers["content-type"]).toBe("text/html; charset=utf-8");
     expect(state.headers.location).toBe("/p/qing-jia/qing-jia-dan?created=1");
     expect(state.body.toString("utf8")).toBe("<p>ok</p>");
+  });
+
+  it("rejects unsigned entry traffic once the node carries a gateway secret", async () => {
+    process.env.PLATFORM_GATEWAY_SECRET = "gateway-secret";
+    const calls = [];
+    const state = {};
+    await proxyToProject(
+      {
+        url: "/p/qing-jia/qing-jia-dan",
+        method: "GET",
+        headers: { "x-platform-user": encodeURIComponent("张三"), "x-platform-roles": encodeURIComponent("员工") },
+      },
+      {
+        writeHead(status, headers) {
+          state.status = status;
+          state.headers = headers;
+        },
+        end(body) {
+          state.body = body;
+        },
+      },
+      async () => {
+        calls.push("upstream");
+        return new Response("<p>ok</p>", { status: 200 });
+      },
+      new Map([["qing-jia", 49153]]),
+    );
+    expect(calls).toEqual([]);
+    expect(state.status).toBe(403);
+    expect(JSON.parse(state.body).reason).toContain("签名");
+  });
+
+  it("forwards entry traffic signed by the control plane", async () => {
+    process.env.PLATFORM_GATEWAY_SECRET = "gateway-secret";
+    const path = "/p/qing-jia/qing-jia-dan?created=1";
+    const user = encodeURIComponent("张三");
+    const roles = encodeURIComponent("部门负责人");
+    const calls = [];
+    const state = {};
+    await proxyToProject(
+      Object.assign(Readable.from([Buffer.from('{"name":"张三"}')]), {
+        url: path,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-platform-user": user,
+          "x-platform-roles": roles,
+          ...entrySignatureHeaders("gateway-secret", { method: "POST", path, user, roles }),
+        },
+      }),
+      {
+        writeHead(status) {
+          state.status = status;
+        },
+        end() {},
+      },
+      async (url, init) => {
+        calls.push({ url, init });
+        return new Response("<p>ok</p>", { status: 200, headers: { "content-type": "text/html" } });
+      },
+      new Map([["qing-jia", 49153]]),
+    );
+    expect(calls).toHaveLength(1);
+    // 签名头只用于网关校验，不转发进容器。
+    expect(calls[0].init.headers["x-platform-entry-signature"]).toBeUndefined();
+    expect(state.status).toBe(200);
+  });
+
+  it("rejects a signature made for another identity or an expired timestamp", async () => {
+    process.env.PLATFORM_GATEWAY_SECRET = "gateway-secret";
+    const path = "/p/qing-jia/公告";
+    const fresh = entrySignatureHeaders("gateway-secret", {
+      method: "GET",
+      path,
+      user: "admin",
+      roles: "人事",
+    });
+    expect(
+      entryRequestTrusted({
+        secret: "gateway-secret",
+        method: "GET",
+        path,
+        user: "root",
+        roles: "人事",
+        timestamp: fresh["x-platform-entry-timestamp"],
+        signature: fresh["x-platform-entry-signature"],
+      }),
+    ).toBe(false);
+    expect(
+      entryRequestTrusted({
+        secret: "gateway-secret",
+        method: "GET",
+        path,
+        user: "admin",
+        roles: "人事",
+        timestamp: String(Math.floor(Date.now() / 1000) - 120),
+        signature: entrySignatureHeaders("gateway-secret", {
+          method: "GET",
+          path,
+          user: "admin",
+          roles: "人事",
+          now: Date.now() - 120000,
+        })["x-platform-entry-signature"],
+      }),
+    ).toBe(false);
+    expect(entryRequestTrusted({ secret: "", method: "GET", path, user: "admin", roles: "", timestamp: "", signature: "" })).toBe(true);
   });
 
   it("returns 404 for a project without a published container and 502 when the container is unreachable", async () => {

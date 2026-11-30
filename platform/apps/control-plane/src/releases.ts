@@ -53,12 +53,13 @@ export async function acceptHealthReport(
 
 /**
  * 项目入口：只对已发布版本开放，目标节点上报了网关地址且容器正在运行。
- * 返回的地址形如 `http://172.18.0.32:8081`，由控制面继续转发 `/p/<编码>/...`。
+ * 返回的地址形如 `http://172.18.0.32:8081`，由控制面继续转发 `/p/<编码>/...`；
+ * 同时返回该节点的入口签名密钥，控制面用它签发身份头。
  */
 export async function readProjectEntry(
   database: SystemDatabase,
   projectCode: string,
-): Promise<{ gateway: string } | { reason: string; status: number }> {
+): Promise<{ gateway: string; gatewaySecret: string } | { reason: string; status: number }> {
   const project = await database.query<{ id: string }>("select id from projects where code = $1", [projectCode]);
   const projectId = project.rows[0]?.id;
   if (!projectId) {
@@ -80,16 +81,23 @@ export async function readProjectEntry(
   if (names.length === 0) {
     return { reason: "项目还没有目标节点", status: 409 };
   }
-  const reports = await database.query<{ node_name: string; gateway: string; projects: ReportedProject[] }>(
-    `select node_name, gateway, projects from node_reports
-     where node_name = any($1::text[]) and gateway <> ''
-     order by reported_at desc`,
+  const reports = await database.query<{
+    node_name: string;
+    gateway: string;
+    gateway_secret: string;
+    projects: ReportedProject[];
+  }>(
+    `select node_reports.node_name, node_reports.gateway, nodes.gateway_secret, node_reports.projects
+     from node_reports
+     join nodes on nodes.name = node_reports.node_name
+     where node_reports.node_name = any($1::text[]) and node_reports.gateway <> ''
+     order by node_reports.reported_at desc`,
     [names],
   );
   for (const row of reports.rows) {
     const state = (row.projects ?? []).find((item) => item.code === projectCode);
     if (state?.running && state.imageDigest === digest) {
-      return { gateway: row.gateway.replace(/\/+$/, "") };
+      return { gateway: row.gateway.replace(/\/+$/, ""), gatewaySecret: row.gateway_secret };
     }
   }
   return { reason: "项目容器尚未在目标节点就绪", status: 503 };

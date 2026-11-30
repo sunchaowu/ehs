@@ -4,6 +4,7 @@ import { createUser, disableUser, listUsers, loginWithPassword, readSession, reg
 import { addMenu, applyOaTemplate, applyTool, assignRole, cancelPublication, confirmPublication, confirmSolution, createProjectImage, effectiveActions, grantAccess, listProjectAccess, listRequirementMessages, memberProject, managedProject, postRequirementMessage, previewSolution, projectRoles, publishedMenus, readDraft, readProjectSource, readReleaseStatus, revokeGrant, unassignRole } from "./drafts.js";
 import { openDatabase, type SystemDatabase } from "./database.js";
 import { forwardBody, forwardHeaders } from "./entry-proxy.js";
+import { entrySignatureHeaders } from "./gateway-signature.js";
 import { dockerImageBuilder, type ImageBuildInput } from "./images.js";
 import { opensslCertificateIssuer, type NodeCertificate } from "./node-install.js";
 import { assignNodePool, listNodes, poolsOverlap, prepareNodeInstall, registerNode, removeNode, rotateNodeToken } from "./nodes.js";
@@ -1155,6 +1156,16 @@ export async function buildServer(options?: {
         return reply.code(entry.status).send({ reason: entry.reason });
       }
       const headers = forwardHeaders(request.headers, actor.username, await projectRoles(database, code, actor.username));
+      // 网关只放行签名过的身份，避免绕过控制面直接冒充用户。
+      Object.assign(
+        headers,
+        entrySignatureHeaders(entry.gatewaySecret, {
+          method: request.method,
+          path: `${url.pathname}${url.search}`,
+          user: headers["x-platform-user"],
+          roles: headers["x-platform-roles"],
+        }),
+      );
       let upstream: Response;
       try {
         upstream = await entryFetch(`${entry.gateway}${url.pathname}${url.search}`, {

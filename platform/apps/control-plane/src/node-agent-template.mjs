@@ -6,6 +6,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { hostname, networkInterfaces } from "node:os";
@@ -26,6 +27,31 @@ function baseUrl() {
 
 function token() {
   return process.env.PLATFORM_NODE_TOKEN ?? "";
+}
+
+function gatewaySecret() {
+  return process.env.PLATFORM_GATEWAY_SECRET ?? "";
+}
+
+/**
+ * 校验控制面为入口请求签发的身份签名，算法与控制面 `gateway-signature.ts` 一致。
+ * 未配置 PLATFORM_GATEWAY_SECRET 的旧节点保持原行为，重新执行安装脚本后即强制校验。
+ */
+export function entryRequestTrusted(input) {
+  if (!input.secret) {
+    return true;
+  }
+  const seconds = Number(input.timestamp);
+  if (!Number.isInteger(seconds) || Math.abs(Math.floor(Date.now() / 1000) - seconds) > 60) {
+    return false;
+  }
+  if (!/^[0-9a-f]{64}$/.test(input.signature)) {
+    return false;
+  }
+  const expected = createHmac("sha256", input.secret)
+    .update("platform-entry-v1\n" + input.timestamp + "\n" + input.method.toUpperCase() + "\n" + input.path + "\n" + input.user + "\n" + input.roles)
+    .digest("hex");
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(input.signature, "hex"));
 }
 
 function nodeDir() {
@@ -181,6 +207,24 @@ export async function proxyToProject(request, response, fetchImpl = fetch, ports
   if (!port) {
     response.writeHead(404);
     response.end("project container not found");
+    return;
+  }
+  const header = function (name) {
+    const value = request.headers[name];
+    return Array.isArray(value) ? value.join(",") : String(value ?? "");
+  };
+  // 身份头只有控制面签发才可信，否则任何人都能冒充已登录用户访问已发布应用。
+  if (!entryRequestTrusted({
+    secret: gatewaySecret(),
+    method: request.method ?? "GET",
+    path: url.pathname + url.search,
+    user: header("x-platform-user"),
+    roles: header("x-platform-roles"),
+    timestamp: header("x-platform-entry-timestamp"),
+    signature: header("x-platform-entry-signature"),
+  })) {
+    response.writeHead(403, { "content-type": "application/json" });
+    response.end(JSON.stringify({ reason: "入口请求签名无效" }));
     return;
   }
   const chunks = [];

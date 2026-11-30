@@ -1,6 +1,7 @@
 import type { SystemDatabase } from "../src/database.js";
 import { describe, expect, it } from "vitest";
 import { forwardBody, forwardHeaders } from "../src/entry-proxy.js";
+import { entrySignatureHeaders, verifyEntryRequest } from "../src/gateway-signature.js";
 import { buildServer } from "../src/server.js";
 
 describe("project entry proxy", () => {
@@ -15,6 +16,8 @@ describe("project entry proxy", () => {
         cookie: "platform_session=abc",
         "x-platform-user": "spoofed",
         "X-Platform-Roles": "admin",
+        "x-platform-entry-timestamp": "1700000000",
+        "x-platform-entry-signature": "f".repeat(64),
       },
       "张三",
       ["部门负责人", "员工"],
@@ -29,6 +32,9 @@ describe("project entry proxy", () => {
     expect(headers["x-platform-roles"]).toBe(
       `${encodeURIComponent("部门负责人")},${encodeURIComponent("员工")}`,
     );
+    // 入口签名只由控制面签发，客户端带来的同名头一律丢弃。
+    expect(headers["x-platform-entry-timestamp"]).toBeUndefined();
+    expect(headers["x-platform-entry-signature"]).toBeUndefined();
   });
 
   it("keeps urlencoded form text and serializes parsed json bodies", () => {
@@ -61,6 +67,7 @@ type RouteState = {
   published?: string | null;
   targetNodes?: string;
   gateway?: string;
+  gatewaySecret?: string;
   runningDigest?: string;
   roles?: string[];
 };
@@ -103,6 +110,7 @@ function fakeDatabase(state: RouteState): SystemDatabase {
               {
                 node_name: "prod-1",
                 gateway: state.gateway,
+                gateway_secret: state.gatewaySecret ?? "",
                 projects: [{ code: "demo", running: true, databaseConnected: true, imageDigest: state.runningDigest }],
               },
             ]
@@ -241,6 +249,7 @@ describe("project entry route", () => {
         published: "sha256:published",
         targetNodes: "prod",
         gateway: "http://172.18.0.32:8081",
+        gatewaySecret: "gateway-secret",
         runningDigest: "sha256:published",
         roles: ["部门负责人"],
       },
@@ -262,6 +271,27 @@ describe("project entry route", () => {
       expect(headers["x-platform-roles"]).toBe(encodeURIComponent("部门负责人"));
       expect(headers["host"]).toBeUndefined();
       expect(headers["accept-encoding"]).toBeUndefined();
+      // 身份头由控制面签名，节点网关据此判断请求确实来自控制面。
+      expect(
+        verifyEntryRequest("gateway-secret", {
+          method: "GET",
+          path: "/p/demo/%E8%AF%B7%E5%81%87%E5%8D%95?tab=1",
+          user: headers["x-platform-user"],
+          roles: headers["x-platform-roles"],
+          timestamp: headers["x-platform-entry-timestamp"],
+          signature: headers["x-platform-entry-signature"],
+        }),
+      ).toBe(true);
+      expect(
+        verifyEntryRequest("gateway-secret", {
+          method: "GET",
+          path: "/p/demo/%E8%AF%B7%E5%81%87%E5%8D%95?tab=1",
+          user: encodeURIComponent("管理员"),
+          roles: headers["x-platform-roles"],
+          timestamp: headers["x-platform-entry-timestamp"],
+          signature: headers["x-platform-entry-signature"],
+        }),
+      ).toBe(false);
 
       const form = await started.app.inject({
         method: "POST",

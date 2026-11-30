@@ -33,6 +33,7 @@ export function nodeInstallScript(input: {
   nodeName: string;
   controlPlaneUrl: string;
   token: string;
+  gatewaySecret: string;
   certificate: string;
   privateKey: string;
   caCertificate: string;
@@ -44,6 +45,7 @@ set -eu
 node_name='${input.nodeName}'
 base='${input.controlPlaneUrl}'
 token='${input.token}'
+gateway_secret='${input.gatewaySecret}'
 dir="$HOME/.platform-node"
 mkdir -p "$dir"
 cat > "$dir/client.crt" <<'CERT'
@@ -64,6 +66,7 @@ RUNNER
 export PLATFORM_NODE_NAME="$node_name"
 export PLATFORM_CONTROL_PLANE_URL="$base"
 export PLATFORM_NODE_TOKEN="$token"
+export PLATFORM_GATEWAY_SECRET="$gateway_secret"
 export PLATFORM_NODE_DIR="$dir"
 # mTLS material: client.crt client.key ca.crt
 # 项目数据库连接串放在本机 $dir/database.url，用 {database} 占位数据库名；
@@ -72,6 +75,7 @@ export PLATFORM_NODE_DIR="$dir"
 # 白盒走 HTTP 断言，黑盒走 Playwright/Chromium + Midscene 视觉定位，HTML 报告留在测试区。
 # 入口网关默认监听 8081，并上报本机非回环 IPv4；
 # 可用 PLATFORM_NODE_GATEWAY_PORT、PLATFORM_NODE_ADDRESS、PLATFORM_NODE_GATEWAY_URL 覆盖。
+# 设置了 PLATFORM_GATEWAY_SECRET 时，网关只放行控制面签名过的身份头。
 exec node "$dir/agent.mjs"
 `;
 }

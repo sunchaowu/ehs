@@ -166,6 +166,8 @@ create table if not exists nodes (
 
 alter table nodes add column if not exists token_hash text not null default '';
 alter table nodes add column if not exists install_token_hash text not null default '';
+-- 入口网关只接受控制面签名的身份头，密钥随安装脚本下发。
+alter table nodes add column if not exists gateway_secret text not null default '';
 
 create table if not exists node_reports (
   node_name text primary key references nodes (name) on delete cascade,

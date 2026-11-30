@@ -105,15 +105,18 @@ export async function prepareNodeInstall(
     return { reason: issued.reason, status: 409 };
   }
   const token = randomBytes(32).toString("base64url");
-  await database.query("update nodes set install_token_hash = $2 where name = $1", [
+  const gatewaySecret = randomBytes(32).toString("base64url");
+  await database.query("update nodes set install_token_hash = $2, gateway_secret = $3 where name = $1", [
     name,
     createHash("sha256").update(token).digest("hex"),
+    gatewaySecret,
   ]);
   return {
     script: nodeInstallScript({
       nodeName: name,
       controlPlaneUrl,
       token,
+      gatewaySecret,
       certificate: issued.certificate,
       privateKey: issued.privateKey,
       caCertificate: issued.caCertificate,

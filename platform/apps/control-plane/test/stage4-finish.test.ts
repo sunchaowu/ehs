@@ -15,6 +15,7 @@ describe("node install script", () => {
       nodeName: "prod-1",
       controlPlaneUrl: "https://platform.internal",
       token: "node-token",
+      gatewaySecret: "gateway-secret",
       certificate: "CERT-DATA",
       privateKey: "KEY-DATA",
       caCertificate: "CA-DATA",
@@ -35,6 +36,7 @@ describe("node install script", () => {
     expect(script).toContain("127.0.0.1::8080");
     expect(script).toContain("startGateway");
     expect(script).toContain("PLATFORM_NODE_GATEWAY_PORT");
+    expect(script).toContain('export PLATFORM_GATEWAY_SECRET="$gateway_secret"');
   });
 });
 

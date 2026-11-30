@@ -13,6 +13,8 @@ const skippedRequestHeaders = new Set([
   "accept-encoding",
   "x-platform-user",
   "x-platform-roles",
+  "x-platform-entry-timestamp",
+  "x-platform-entry-signature",
 ]);
 
 /** 只保留可安全转发的头，并用控制面校验过的身份覆盖客户端自带的身份头。 */
