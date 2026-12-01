@@ -4,6 +4,7 @@ import { App } from "./App";
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
 });
 
 describe("portal login", () => {
@@ -225,6 +226,89 @@ describe("portal shell", () => {
     render(<App session={admin} title="企业应用平台" />);
     expect(await screen.findByTestId("platform/project/draft")).toBeInTheDocument();
     localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows project sessions in the sidebar and chats in the selected session", async () => {
+    localStorage.clear();
+    const requests: Array<{ url: string; method?: string; body?: string }> = [];
+    const sessions = [
+      { id: "s1", title: "请假流程", projectCode: "qing-jia-shen-pi", projectName: "请假审批", updatedAt: "2026-11-30T10:00:00.000Z" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const target = String(url);
+        requests.push({ url: target, method: init?.method, body: init?.body });
+        if (target === "/api/projects") {
+          return {
+            ok: true,
+            json: async () => ({
+              projects: [{ name: "请假审批", code: "qing-jia-shen-pi", containerGroup: "qing-jia-shen-pi", projectAdmin: true }],
+            }),
+          };
+        }
+        if (target === "/api/sessions") {
+          return { ok: true, json: async () => ({ sessions }) };
+        }
+        if (target === "/api/sessions/s1/messages" && init?.method === "POST") {
+          return { ok: true, json: async () => ({ stored: true, reply: "已记录", sessionId: "s1" }) };
+        }
+        if (target === "/api/sessions/s1/messages") {
+          return {
+            ok: true,
+            json: async () => ({
+              messages: [
+                { role: "assistant", body: "请描述请假流程" },
+                { role: "user", body: "需要请假流程" },
+              ],
+            }),
+          };
+        }
+        if (target === "/api/projects/qing-jia-shen-pi/sessions") {
+          return {
+            ok: true,
+            json: async () => ({
+              session: {
+                id: "s2",
+                title: "新会话",
+                projectCode: "qing-jia-shen-pi",
+                projectName: "请假审批",
+                updatedAt: "2026-11-30T11:00:00.000Z",
+              },
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      }),
+    );
+    render(<App session={admin} title="企业应用平台" modelConfigured={true} />);
+    expect(await screen.findByTestId("platform/shell/session-s1")).toHaveTextContent("请假流程");
+    fireEvent.click(screen.getByTestId("platform/shell/session-s1"));
+    expect(await screen.findByTestId("platform/session/page")).toBeInTheDocument();
+    expect(screen.getByTestId("platform/session/title")).toHaveTextContent("请假审批 · 请假流程");
+    expect(await screen.findByText("需要请假流程")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("platform/session/input"), { target: { value: "补充审批人" } });
+    fireEvent.click(screen.getByTestId("platform/session/send"));
+    await vi.waitFor(() => {
+      expect(
+        requests.some(
+          (item) =>
+            item.url === "/api/sessions/s1/messages" &&
+            item.method === "POST" &&
+            item.body === '{"body":"补充审批人"}',
+        ),
+      ).toBe(true);
+    });
+
+    fireEvent.click(screen.getByTestId("platform/session/new"));
+    await vi.waitFor(() => {
+      expect(
+        requests.some((item) => item.url === "/api/projects/qing-jia-shen-pi/sessions" && item.method === "POST"),
+      ).toBe(true);
+    });
+    expect(await screen.findByTestId("platform/session/title")).toHaveTextContent("请假审批 · 新会话");
     vi.unstubAllGlobals();
   });
 
@@ -832,6 +916,54 @@ describe("portal shell", () => {
     await vi.waitFor(() => {
       expect(requests.some((item) => item.url === "/api/nodes/test-1" && item.method === "DELETE")).toBe(true);
     });
+    vi.unstubAllGlobals();
+  });
+
+  it("lists and manages server images from node management", async () => {
+    const requests: Array<{ url: string; method?: string }> = [];
+    const image = {
+      id: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      repository: "registry.internal:5000/ehs/app",
+      tag: "latest",
+      digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      size: "120MB",
+      createdAt: "2026-11-30 09:00:00 +0800 CST",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        const target = String(url);
+        requests.push({ url: target, method: init?.method });
+        if (target === "/api/nodes") {
+          return { ok: true, json: async () => ({ nodes: [] }) };
+        }
+        if (target === "/api/images" && !init?.method) {
+          return { ok: true, json: async () => ({ images: [image] }) };
+        }
+        if (target === "/api/images/prune" && init?.method === "POST") {
+          return { ok: true, json: async () => ({ output: "Deleted Images: 1" }) };
+        }
+        if (target.startsWith("/api/images/sha256%3A") && init?.method === "DELETE") {
+          return { ok: true, status: 204, json: async () => ({}) };
+        }
+        return { ok: true, json: async () => ({}) };
+      }),
+    );
+    render(<App session={admin} title="企业应用平台" />);
+    fireEvent.click(screen.getByTestId("platform/shell/nav-nodes"));
+    expect(await screen.findByTestId("platform/images/name-0")).toHaveTextContent("registry.internal:5000/ehs/app:latest");
+
+    fireEvent.click(screen.getByTestId("platform/images/prune"));
+    await vi.waitFor(() => {
+      expect(requests.some((item) => item.url === "/api/images/prune" && item.method === "POST")).toBe(true);
+    });
+    expect(await screen.findByTestId("platform/nodes/feedback")).toHaveTextContent("Deleted Images: 1");
+
+    fireEvent.click(screen.getByTestId("platform/images/remove-0"));
+    await vi.waitFor(() => {
+      expect(requests.some((item) => item.url.startsWith("/api/images/sha256%3A") && item.method === "DELETE")).toBe(true);
+    });
+    expect(await screen.findByTestId("platform/nodes/feedback")).toHaveTextContent("registry.internal:5000/ehs/app:latest 已删除");
     vi.unstubAllGlobals();
   });
 

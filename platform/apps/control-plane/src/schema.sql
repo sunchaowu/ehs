@@ -114,6 +114,11 @@ create table if not exists requirement_sessions (
   user_id uuid not null references users (id) on delete cascade
 );
 
+-- 会话在侧边栏按项目分组展示，标题取首个用户消息，便于和多轮需求区分。
+alter table requirement_sessions add column if not exists title text not null default '';
+alter table requirement_sessions add column if not exists created_at timestamptz not null default now();
+alter table requirement_sessions add column if not exists updated_at timestamptz not null default now();
+
 create table if not exists requirement_messages (
   id uuid primary key,
   session_id uuid not null references requirement_sessions (id) on delete cascade,

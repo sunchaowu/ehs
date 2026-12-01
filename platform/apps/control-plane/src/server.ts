@@ -1,11 +1,11 @@
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createUser, disableUser, listUsers, loginWithPassword, readSession, registerAccount, setUserDisabled } from "./accounts.js";
-import { addMenu, applyOaTemplate, applyTool, assignRole, cancelPublication, confirmPublication, confirmSolution, createProjectImage, effectiveActions, grantAccess, listProjectAccess, listRequirementMessages, memberProject, managedProject, postRequirementMessage, previewSolution, projectRoles, publishedMenus, readDraft, readProjectSource, readReleaseStatus, revokeGrant, unassignRole } from "./drafts.js";
+import { addMenu, applyOaTemplate, applyTool, assignRole, cancelPublication, confirmPublication, confirmSolution, createProjectImage, createRequirementSession, effectiveActions, grantAccess, listProjectAccess, listRequirementMessages, listRequirementSessions, memberProject, managedProject, postRequirementMessage, previewSolution, projectRoles, publishedMenus, readDraft, readProjectSource, readReleaseStatus, resolveRequirementSession, revokeGrant, unassignRole } from "./drafts.js";
 import { openDatabase, type SystemDatabase } from "./database.js";
 import { forwardBody, forwardHeaders } from "./entry-proxy.js";
 import { entrySignatureHeaders } from "./gateway-signature.js";
-import { dockerImageBuilder, type ImageBuildInput } from "./images.js";
+import { dockerCommandRunner, dockerImageBuilder, listServerImages, pruneServerImages, removeServerImage, type CommandRunner, type ImageBuildInput } from "./images.js";
 import { opensslCertificateIssuer, type NodeCertificate } from "./node-install.js";
 import { assignNodePool, listNodes, poolsOverlap, prepareNodeInstall, registerNode, removeNode, rotateNodeToken } from "./nodes.js";
 import { type TestExecutor } from "./test-executor.js";
@@ -29,6 +29,7 @@ export async function buildServer(options?: {
   database?: SystemDatabase;
   wechatClient?: WechatClient;
   imageBuilder?: (input: ImageBuildInput) => Promise<{ digest: string } | { reason: string }>;
+  imageRunner?: CommandRunner;
   databaseProvisioner?: DatabaseProvisioner;
   certificateIssuer?: (nodeName: string) => Promise<NodeCertificate | { reason: string }>;
   pluginRuntime?: PluginRuntime;
@@ -45,6 +46,7 @@ export async function buildServer(options?: {
   const databaseUrl = options?.databaseUrl ?? process.env.DATABASE_SYSTEM_URL;
   const wechatClient = options?.wechatClient ?? createWechatClient();
   const imageBuilder = options?.imageBuilder ?? dockerImageBuilder();
+  const imageRunner = options?.imageRunner ?? dockerCommandRunner();
   const databaseProvisioner = options?.databaseProvisioner ?? provisionPostgresDatabase;
   const certificateIssuer = options?.certificateIssuer ?? opensslCertificateIssuer;
   const pluginRuntime = options?.pluginRuntime ?? createPluginRuntime();
@@ -903,6 +905,66 @@ export async function buildServer(options?: {
     }
   });
 
+  app.get("/api/images", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor?.platformAdmin) {
+        return reply.code(actor ? 403 : 401).send({ reason: actor ? "需要平台管理员" : "未登录" });
+      }
+      const result = await listServerImages(imageRunner);
+      if ("reason" in result) {
+        return reply.code(503).send({ reason: result.reason });
+      }
+      return result;
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.delete("/api/images/:id", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor?.platformAdmin) {
+        return reply.code(actor ? 403 : 401).send({ reason: actor ? "需要平台管理员" : "未登录" });
+      }
+      const result = await removeServerImage(imageRunner, (request.params as { id: string }).id);
+      if ("reason" in result) {
+        return reply.code(409).send({ reason: result.reason });
+      }
+      return reply.code(204).send();
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.post("/api/images/prune", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor?.platformAdmin) {
+        return reply.code(actor ? 403 : 401).send({ reason: actor ? "需要平台管理员" : "未登录" });
+      }
+      const result = await pruneServerImages(imageRunner);
+      if ("reason" in result) {
+        return reply.code(409).send({ reason: result.reason });
+      }
+      return result;
+    } finally {
+      await database.close();
+    }
+  });
+
   app.post("/api/nodes/:name/rotate-token", async (request, reply) => {
     const database = await requireDatabase(databaseUrl, reply);
     if (!database) {
@@ -1101,6 +1163,7 @@ export async function buildServer(options?: {
       const result = await postRequirementMessage(database, actor, (request.params as { code: string }).code, String((request.body as { body?: string }).body ?? ""), {
         model: modelClient,
         executor: testExecutor,
+        sessionId: (request.body as { sessionId?: string }).sessionId,
       });
       if ("reason" in result) {
         return reply.code(result.status).send({ reason: result.reason });
@@ -1121,11 +1184,109 @@ export async function buildServer(options?: {
       if (!actor) {
         return reply.code(401).send({ reason: "未登录" });
       }
-      const result = await listRequirementMessages(database, actor, (request.params as { code: string }).code);
+      const sessionId = (request.query as { sessionId?: string }).sessionId;
+      const result = await listRequirementMessages(database, actor, (request.params as { code: string }).code, { sessionId });
       if ("reason" in result) {
         return reply.code(result.status).send({ reason: result.reason });
       }
       return result;
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.get("/api/sessions", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor) {
+        return reply.code(401).send({ reason: "未登录" });
+      }
+      return await listRequirementSessions(database, actor);
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.post("/api/projects/:code/sessions", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor) {
+        return reply.code(401).send({ reason: "未登录" });
+      }
+      const result = await createRequirementSession(
+        database,
+        actor,
+        (request.params as { code: string }).code,
+        (request.body as { title?: string } | undefined)?.title,
+      );
+      if ("reason" in result) {
+        return reply.code(result.status).send({ reason: result.reason });
+      }
+      return reply.code(201).send(result);
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.get("/api/sessions/:id/messages", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor) {
+        return reply.code(401).send({ reason: "未登录" });
+      }
+      const sessionId = (request.params as { id: string }).id;
+      const session = await resolveRequirementSession(database, actor, sessionId);
+      if ("reason" in session) {
+        return reply.code(session.status).send({ reason: session.reason });
+      }
+      const result = await listRequirementMessages(database, actor, session.projectCode, { sessionId: session.id });
+      if ("reason" in result) {
+        return reply.code(result.status).send({ reason: result.reason });
+      }
+      return { ...result, sessionId: session.id };
+    } finally {
+      await database.close();
+    }
+  });
+
+  app.post("/api/sessions/:id/messages", async (request, reply) => {
+    const database = await requireDatabase(databaseUrl, reply);
+    if (!database) {
+      return;
+    }
+    try {
+      const actor = await readSession(database, request.cookies.platform_session);
+      if (!actor) {
+        return reply.code(401).send({ reason: "未登录" });
+      }
+      const sessionId = (request.params as { id: string }).id;
+      const session = await resolveRequirementSession(database, actor, sessionId);
+      if ("reason" in session) {
+        return reply.code(session.status).send({ reason: session.reason });
+      }
+      const result = await postRequirementMessage(
+        database,
+        actor,
+        session.projectCode,
+        String((request.body as { body?: string } | undefined)?.body ?? ""),
+        { model: modelClient, executor: testExecutor, sessionId: session.id },
+      );
+      if ("reason" in result) {
+        return reply.code(result.status).send({ reason: result.reason });
+      }
+      return reply.code(201).send(result);
     } finally {
       await database.close();
     }

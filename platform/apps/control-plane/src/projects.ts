@@ -75,6 +75,11 @@ export async function createProject(
     `insert into project_members (project_id, user_id, project_admin) values ($1, $2, true)`,
     [inserted.rows[0].id, actorId],
   );
+  // 新项目默认带一个会话，创建后立即出现在侧边栏，可以直接开始描述需求。
+  await database.query(
+    `insert into requirement_sessions (id, project_id, user_id, title) values (gen_random_uuid(), $1, $2, '新会话')`,
+    [inserted.rows[0].id, actorId],
+  );
   return { project: { name, code, containerGroup: groupCode, projectAdmin: true } };
 }
 

@@ -1,5 +1,5 @@
-import { HomeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SettingOutlined, AppstoreOutlined, CloudOutlined, TeamOutlined, SafetyCertificateOutlined, ClusterOutlined } from "@ant-design/icons";
-import { Alert, Avatar, Button, Card, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Form, Input, InputNumber, Layout, List, Menu, Select, Space, Spin, Switch, Tag, Typography } from "antd";
+import { HomeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SettingOutlined, AppstoreOutlined, CloudOutlined, TeamOutlined, SafetyCertificateOutlined, ClusterOutlined, MessageOutlined, SendOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Alert, Avatar, Button, Card, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Form, Input, InputNumber, Layout, List, Menu, Select, Space, Spin, Switch, Tag, Typography, type MenuProps } from "antd";
 import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
 import { useEffect, useRef, useState } from "react";
@@ -46,6 +46,21 @@ export type SystemConfigView = {
 type Section = "system" | "plugin" | "model" | "users" | "nodes" | "account";
 
 type ProjectSummary = { name: string; code: string; containerGroup: string; projectAdmin: boolean };
+type RequirementSessionSummary = {
+  id: string;
+  title: string;
+  projectCode: string;
+  projectName: string;
+  updatedAt: string;
+};
+type ServerImageView = {
+  id: string;
+  repository: string;
+  tag: string;
+  digest: string;
+  size: string;
+  createdAt: string;
+};
 
 type DraftMenuView = { code: string; name: string; parent_code: string | null };
 type DraftGrantView = { principal_type: string; principal_name: string; menu_code: string; action: string };
@@ -223,6 +238,8 @@ function Workbench(props: {
   const [creating, setCreating] = useState(false);
   const [project, setProject] = useState<{ name: string; code: string } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [sessions, setSessions] = useState<RequirementSessionSummary[]>([]);
+  const [activeSession, setActiveSession] = useState<RequirementSessionSummary | null>(null);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -250,22 +267,101 @@ function Workbench(props: {
       })
       .catch(() => setProjectsLoaded(true));
   };
-  useEffect(() => {
-    loadProjects();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   const openProject = (item: { name: string; code: string }) => {
+    setActiveSession(null);
+    setSection(null);
     setProject(item);
     localStorage.setItem("platform.project", item.code);
+    localStorage.removeItem("platform.session");
   };
+  const openSession = (item: RequirementSessionSummary) => {
+    setSection(null);
+    setActiveSession(item);
+    setProject({ name: item.projectName, code: item.projectCode });
+    localStorage.setItem("platform.project", item.projectCode);
+    localStorage.setItem("platform.session", item.id);
+  };
+  const loadSessions = async (openProjectCode?: string): Promise<RequirementSessionSummary[]> => {
+    try {
+      const response = await fetch("/api/sessions");
+      const body = response.ok ? ((await response.json()) as { sessions?: RequirementSessionSummary[] }) : {};
+      const list = body.sessions ?? [];
+      setSessions(list);
+      const stored = localStorage.getItem("platform.session");
+      // 新建项目后优先打开该项目最新的会话；普通刷新则恢复上次会话。
+      const selected = openProjectCode
+        ? list.find((item) => item.projectCode === openProjectCode)
+        : stored
+          ? list.find((item) => item.id === stored)
+          : undefined;
+      if (selected) {
+        openSession(selected);
+      } else {
+        // 消息标题会随首条消息变化，刷新后同步侧边栏与当前会话标题。
+        setActiveSession((current) => (current ? list.find((item) => item.id === current.id) ?? current : current));
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  };
+  useEffect(() => {
+    loadProjects();
+    loadSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     setSection(props.initialSection);
   }, [props.initialSection]);
   const choose = (key: string) => {
+    if (key.startsWith("session:")) {
+      const found = sessions.find((item) => `session:${item.id}` === key);
+      if (found) {
+        openSession(found);
+      }
+      setDrawerOpen(false);
+      return;
+    }
+    if (key.startsWith("project:")) {
+      const code = key.slice("project:".length);
+      const found = projects.find((item) => item.code === code);
+      if (found) {
+        openProject(found);
+      }
+      setDrawerOpen(false);
+      return;
+    }
+    if (key.startsWith("project-open:")) {
+      const code = key.slice("project-open:".length);
+      const found = projects.find((item) => item.code === code);
+      if (found) {
+        openProject(found);
+      }
+      setDrawerOpen(false);
+      return;
+    }
+    setActiveSession(null);
     setSection(key === "home" ? null : (key as Section));
     setDrawerOpen(false);
   };
-  const menuItems = [
+  const projectItems: MenuProps["items"] = projects.flatMap((item) => [
+    {
+      type: "group" as const,
+      key: `project-group:${item.code}`,
+      label: <span data-testid={`platform/shell/project-${item.code}`}>{item.name}</span>,
+      children: [
+        { key: `project-open:${item.code}`, icon: <AppstoreOutlined />, label: "项目工作区" },
+        ...sessions
+          .filter((session) => session.projectCode === item.code)
+          .map((session) => ({
+            key: `session:${session.id}`,
+            icon: <MessageOutlined />,
+            label: <span data-testid={`platform/shell/session-${session.id}`}>{session.title || "新会话"}</span>,
+          })),
+      ],
+    },
+  ]);
+  const menuItems: MenuProps["items"] = [
     { key: "home", icon: <HomeOutlined />, label: <span data-testid="platform/shell/nav-home">{copy.home}</span> },
     ...(props.session.platformAdmin
       ? [
@@ -276,20 +372,28 @@ function Workbench(props: {
           { key: "nodes", icon: <ClusterOutlined />, label: <span data-testid="platform/shell/nav-nodes">{copy.nodes}</span> },
         ]
       : []),
+    ...projectItems,
   ];
+  const selectedKeys = activeSession
+    ? [`session:${activeSession.id}`]
+    : section
+      ? [section]
+      : project
+        ? [`project-open:${project.code}`]
+        : ["home"];
   const navigation = (
     <Menu
       mode="inline"
       theme="light"
       inlineCollapsed={!narrow && collapsed}
-      selectedKeys={[section ?? "home"]}
+      selectedKeys={selectedKeys}
       onClick={({ key }) => choose(key)}
       items={menuItems}
       style={{ borderInlineEnd: 0 }}
     />
   );
   const editingTitle =
-    section === "system" ? copy.system : section === "plugin" ? copy.plugin : section === "model" ? copy.model : section === "users" ? copy.users : section === "nodes" ? copy.nodes : section === "account" ? copy.personal : project ? project.name : creating ? copy.projectName : copy.home;
+    section === "system" ? copy.system : section === "plugin" ? copy.plugin : section === "model" ? copy.model : section === "users" ? copy.users : section === "nodes" ? copy.nodes : section === "account" ? copy.personal : activeSession ? `${activeSession.projectName} · ${activeSession.title || "新会话"}` : project ? project.name : creating ? copy.projectName : copy.home;
   const languageChoices = props.languages.includes(props.session.language) ? props.languages : [props.session.language, ...props.languages];
   return (
     <Layout data-testid="platform/shell/root" className="platform-shell">
@@ -395,18 +499,32 @@ function Workbench(props: {
           {section === "users" && props.session.platformAdmin ? <UserManagementPage /> : null}
           {section === "nodes" && props.session.platformAdmin ? <NodeManagementPage /> : null}
           {section === "account" ? <AccountPage session={props.session} /> : null}
-          {section === null && project ? (
+          {section === null && activeSession ? (
+            <SessionChatPage
+              session={activeSession}
+              project={{ name: activeSession.projectName, code: activeSession.projectCode }}
+              modelConfigured={props.modelConfigured}
+              modelNotice={copy.modelUnavailable}
+              onOpenSession={openSession}
+              onSessionsChanged={loadSessions}
+            />
+          ) : null}
+          {section === null && !activeSession && project ? (
             <ProjectPage project={project} modelConfigured={props.modelConfigured} modelNotice={copy.modelUnavailable} />
           ) : null}
-          {section === null && !project && creating ? (
+          {section === null && !activeSession && !project && creating ? (
             <CreateProjectPage
               onCreated={(created) => {
-                openProject(created);
                 loadProjects();
+                void loadSessions(created.code).then((list) => {
+                  if (!list.some((item) => item.projectCode === created.code)) {
+                    openProject(created);
+                  }
+                });
               }}
             />
           ) : null}
-          {section === null && !project && !creating && projects.length > 0 ? (
+          {section === null && !activeSession && !project && !creating && projects.length > 0 ? (
             <Card title={copy.myProjects} style={{ marginBottom: props.canCreateProject ? 16 : 0 }}>
               <List
                 data-testid="platform/project/list"
@@ -422,14 +540,14 @@ function Workbench(props: {
               />
             </Card>
           ) : null}
-          {section === null && !project && !creating && props.canCreateProject ? (
+          {section === null && !activeSession && !project && !creating && props.canCreateProject ? (
             <Card>
               <Button type="primary" data-testid="platform/project/new" onClick={() => setCreating(true)}>
                 {copy.createProject}
               </Button>
             </Card>
           ) : null}
-          {section === null && !project && !creating && projects.length === 0 && !props.canCreateProject ? (
+          {section === null && !activeSession && !project && !creating && projects.length === 0 && !props.canCreateProject ? (
             <Empty description={copy.contactAdmin} />
           ) : null}
           </div>
@@ -1205,7 +1323,23 @@ function NodeManagementPage() {
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [busy, setBusy] = useState("");
   const [newToken, setNewToken] = useState<{ name: string; token: string } | null>(null);
+  const [images, setImages] = useState<ServerImageView[]>([]);
+  const [imageError, setImageError] = useState("");
+  const [imageBusy, setImageBusy] = useState("");
   const [form] = Form.useForm();
+  const loadImages = () => {
+    void fetch("/api/images")
+      .then(async (response) => {
+        const body = (await response.json()) as { images?: ServerImageView[]; reason?: string };
+        if (!response.ok) {
+          setImageError(body.reason ?? "镜像列表读取失败");
+          return;
+        }
+        setImageError("");
+        setImages(body.images ?? []);
+      })
+      .catch(() => setImageError("镜像列表读取失败"));
+  };
   const load = () => {
     void fetch("/api/nodes")
       .then(async (response) => {
@@ -1218,7 +1352,10 @@ function NodeManagementPage() {
       })
       .catch(() => setLoadError("节点列表读取失败"));
   };
-  useEffect(load, []);
+  useEffect(() => {
+    load();
+    loadImages();
+  }, []);
   const mutate = async (url: string, method: "POST" | "DELETE" | "PUT", body: unknown, success: string) => {
     setFeedback(null);
     const response = await fetch(url, {
@@ -1368,6 +1505,77 @@ function NodeManagementPage() {
           </Space>
         </List.Item>
       ))}
+      <div data-testid="platform/images/section" style={{ marginTop: 24, borderTop: "1px solid #f0f0f0", paddingTop: 16 }}>
+        <Space wrap style={{ marginBottom: 8 }}>
+          <Typography.Title level={5} style={{ margin: 0 }}>服务器镜像</Typography.Title>
+          <Button size="small" icon={<ReloadOutlined />} data-testid="platform/images/refresh" onClick={() => loadImages()}>
+            刷新
+          </Button>
+          <Button
+            size="small"
+            loading={imageBusy === "prune"}
+            data-testid="platform/images/prune"
+            onClick={async () => {
+              setImageBusy("prune");
+              setImageError("");
+              const response = await fetch("/api/images/prune", { method: "POST" });
+              const body = (await response.json().catch(() => ({}))) as { output?: string; reason?: string };
+              setImageBusy("");
+              if (!response.ok) {
+                setImageError(body.reason ?? "清理悬空镜像失败");
+                return;
+              }
+              setFeedback({ type: "success", message: body.output || "已清理悬空镜像" });
+              loadImages();
+            }}
+          >
+            清理悬空
+          </Button>
+        </Space>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          控制面构建并推送到私有镜像库的镜像会出现在这里；节点按摘要拉取候选镜像，删除前请确认没有项目正在使用。
+        </Typography.Paragraph>
+        {imageError ? <Alert data-testid="platform/images/error" type="error" showIcon message={imageError} style={{ marginBottom: 8 }} /> : null}
+        <List
+          data-testid="platform/images/list"
+          locale={{ emptyText: "暂无镜像" }}
+          dataSource={images}
+          renderItem={(image, index) => (
+            <List.Item
+              key={`${image.id}-${index}`}
+              actions={[
+                <Button
+                  key="remove"
+                  size="small"
+                  danger
+                  loading={imageBusy === image.id}
+                  data-testid={`platform/images/remove-${index}`}
+                  onClick={async () => {
+                    setImageBusy(image.id);
+                    setImageError("");
+                    const response = await fetch(`/api/images/${encodeURIComponent(image.id)}`, { method: "DELETE" });
+                    const body = (await response.json().catch(() => ({}))) as { reason?: string };
+                    setImageBusy("");
+                    if (!response.ok) {
+                      setImageError(body.reason ?? "删除镜像失败");
+                      return;
+                    }
+                    setFeedback({ type: "success", message: `${image.repository}:${image.tag} 已删除` });
+                    loadImages();
+                  }}
+                >
+                  删除
+                </Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={<span data-testid={`platform/images/name-${index}`}>{image.repository}:{image.tag}</span>}
+                description={`${image.digest || image.id} · ${image.size}${image.createdAt ? ` · ${image.createdAt}` : ""}`}
+              />
+            </List.Item>
+          )}
+        />
+      </div>
     </Card>
   );
 }
@@ -2073,6 +2281,159 @@ function SolutionConfirmPage(props: { project: { name: string; code: string }; o
       >
         确认方案
       </Button>
+    </Card>
+  );
+}
+
+function SessionChatPage(props: {
+  session: RequirementSessionSummary;
+  project: { name: string; code: string };
+  modelConfigured: boolean;
+  modelNotice: string;
+  onOpenSession: (session: RequirementSessionSummary) => void;
+  onSessionsChanged: () => void;
+}) {
+  const [messages, setMessages] = useState<Array<{ role: string; body: string }>>([]);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [reason, setReason] = useState("");
+  const [loading, setLoading] = useState(true);
+  const loadMessages = () => {
+    setLoading(true);
+    void fetch(`/api/sessions/${props.session.id}/messages`)
+      .then(async (response) => {
+        if (!response.ok) {
+          return [];
+        }
+        const body = (await response.json()) as { messages?: Array<{ role?: string; body: string }> };
+        return (body.messages ?? []).map((item) => ({ role: item.role === "assistant" ? "assistant" : "user", body: item.body }));
+      })
+      .then((list) => {
+        setMessages(list);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  };
+  useEffect(() => {
+    loadMessages();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.session.id]);
+  const send = async () => {
+    const body = text.trim();
+    if (!body || sending) {
+      return;
+    }
+    setSending(true);
+    setReason("");
+    const response = await fetch(`/api/sessions/${props.session.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as { reason?: string };
+    setSending(false);
+    if (!response.ok) {
+      setReason(payload.reason ?? "发送失败");
+      return;
+    }
+    setText("");
+    loadMessages();
+    props.onSessionsChanged();
+  };
+  const createSession = async () => {
+    setReason("");
+    const response = await fetch(`/api/projects/${props.project.code}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const body = (await response.json().catch(() => ({}))) as { session?: RequirementSessionSummary; reason?: string };
+    if (!response.ok || !body.session) {
+      setReason(body.reason ?? "新建会话失败");
+      return;
+    }
+    props.onOpenSession(body.session);
+    props.onSessionsChanged();
+  };
+  return (
+    <Card
+      data-testid="platform/session/page"
+      className="platform-session-page"
+      title={
+        <span data-testid="platform/session/title">
+          {props.project.name} · {props.session.title || "新会话"}
+        </span>
+      }
+      extra={
+        <Button size="small" icon={<MessageOutlined />} onClick={() => void createSession()} data-testid="platform/session/new">
+          新会话
+        </Button>
+      }
+    >
+      {props.modelConfigured ? null : <Alert type="warning" showIcon message={props.modelNotice} style={{ marginBottom: 12 }} />}
+      <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 200px)", minHeight: 360 }}>
+        <div
+          data-testid="platform/session/message-list"
+          style={{ flex: 1, overflowY: "auto", paddingRight: 8, paddingBottom: 12 }}
+        >
+          {loading ? (
+            <Spin />
+          ) : messages.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="描述需要的菜单、数据、流程或授权，开始当前会话" />
+          ) : (
+            messages.map((item, index) => (
+              <div
+                key={`${item.role}-${index}`}
+                data-testid="platform/session/message"
+                style={{ display: "flex", justifyContent: item.role === "assistant" ? "flex-start" : "flex-end", marginBottom: 12 }}
+              >
+                <div
+                  style={{
+                    maxWidth: "82%",
+                    padding: "10px 14px",
+                    borderRadius: 8,
+                    background: item.role === "assistant" ? "#f5f5f5" : "#e6f4ff",
+                  }}
+                >
+                  <Typography.Text type="secondary" style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
+                    {item.role === "assistant" ? "方案分析师" : "我"}
+                  </Typography.Text>
+                  <Typography.Paragraph style={{ margin: 0, whiteSpace: "pre-wrap" }}>{item.body}</Typography.Paragraph>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        <div style={{ borderTop: "1px solid #f0f0f0", paddingTop: 12 }}>
+          {reason ? <Alert type="error" showIcon message={reason} style={{ marginBottom: 8 }} /> : null}
+          <Input.TextArea
+            data-testid="platform/session/input"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            autoSize={{ minRows: 2, maxRows: 6 }}
+            placeholder={props.modelConfigured ? "描述需要的菜单、数据、流程或授权，Enter 发送，Shift+Enter 换行" : props.modelNotice}
+            disabled={!props.modelConfigured || sending}
+            onPressEnter={(event) => {
+              if (!event.shiftKey) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+            <Button
+              type="primary"
+              icon={<SendOutlined />}
+              loading={sending}
+              disabled={!props.modelConfigured || !text.trim()}
+              onClick={() => void send()}
+              data-testid="platform/session/send"
+            >
+              发送
+            </Button>
+          </div>
+        </div>
+      </div>
     </Card>
   );
 }

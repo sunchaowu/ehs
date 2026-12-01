@@ -210,7 +210,7 @@ export function dockerImageBuilder(): (input: ImageBuildInput) => Promise<{ dige
   return (input) => runDockerBuild(dockerCommandRunner(), input);
 }
 
-function dockerCommandRunner(): CommandRunner {
+export function dockerCommandRunner(): CommandRunner {
   return (args) =>
     new Promise((resolve) => {
       const child = spawn("docker", args, { windowsHide: true });
@@ -225,4 +225,75 @@ function dockerCommandRunner(): CommandRunner {
       child.on("error", (error) => resolve({ code: 1, stderr: error.message, stdout }));
       child.on("close", (code) => resolve({ code: code ?? 1, stderr, stdout }));
     });
+}
+
+export type ServerImage = {
+  id: string;
+  repository: string;
+  tag: string;
+  digest: string;
+  size: string;
+  createdAt: string;
+};
+
+/** `docker image ls --format '{{json .}}'` 每行一个 JSON 对象，解析后按仓库/标签稳定排序。 */
+export function parseDockerImages(stdout: string): ServerImage[] {
+  const images: ServerImage[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text) {
+      continue;
+    }
+    try {
+      const item = JSON.parse(text) as Record<string, string>;
+      if (!item.ID) {
+        continue;
+      }
+      images.push({
+        id: item.ID,
+        repository: item.Repository || "<none>",
+        tag: item.Tag || "<none>",
+        digest: item.Digest || "",
+        size: item.Size || "",
+        createdAt: item.CreatedAt || "",
+      });
+    } catch {
+      // 跳过非 JSON 行，兼容旧版 docker 的提示输出。
+    }
+  }
+  return images.sort((left, right) =>
+    `${left.repository}:${left.tag}`.localeCompare(`${right.repository}:${right.tag}`),
+  );
+}
+
+export async function listServerImages(
+  runner: CommandRunner,
+): Promise<{ images: ServerImage[] } | { reason: string }> {
+  const result = await runner(["image", "ls", "--no-trunc", "--digests", "--format", "{{json .}}"]);
+  if (result.code !== 0) {
+    return { reason: result.stderr.trim() || result.stdout.trim() || "读取镜像列表失败" };
+  }
+  return { images: parseDockerImages(result.stdout) };
+}
+
+export async function removeServerImage(
+  runner: CommandRunner,
+  image: string,
+): Promise<{ removed: true } | { reason: string }> {
+  if (!/^(sha256:)?[a-f0-9]{12,64}$/i.test(image)) {
+    return { reason: "镜像 ID 无效" };
+  }
+  const result = await runner(["rmi", image]);
+  if (result.code !== 0) {
+    return { reason: result.stderr.trim() || result.stdout.trim() || "删除镜像失败" };
+  }
+  return { removed: true };
+}
+
+export async function pruneServerImages(runner: CommandRunner): Promise<{ output: string } | { reason: string }> {
+  const result = await runner(["image", "prune", "-f"]);
+  if (result.code !== 0) {
+    return { reason: result.stderr.trim() || result.stdout.trim() || "清理悬空镜像失败" };
+  }
+  return { output: result.stdout.trim() };
 }

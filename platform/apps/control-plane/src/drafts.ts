@@ -557,13 +557,123 @@ export async function readDraft(
   return { menus: menus.rows };
 }
 
+export type RequirementSessionView = {
+  id: string;
+  title: string;
+  projectCode: string;
+  projectName: string;
+  updatedAt: string;
+};
+
+/** 侧边栏按项目列出当前用户自己的会话，标题为空时回退到首个用户消息。 */
+export async function listRequirementSessions(
+  database: SystemDatabase,
+  actor: PublicUser,
+): Promise<{ sessions: RequirementSessionView[] }> {
+  const found = await database.query<{
+    id: string;
+    title: string;
+    code: string;
+    name: string;
+    updated_at: Date;
+  }>(
+    `select requirement_sessions.id,
+            coalesce(
+              nullif(requirement_sessions.title, ''),
+              nullif(left((
+                select requirement_messages.body from requirement_messages
+                where requirement_messages.session_id = requirement_sessions.id
+                  and requirement_messages.role = 'user'
+                order by requirement_messages.created_at
+                limit 1
+              ), 24), ''),
+              '新会话'
+            ) as title,
+            projects.code,
+            projects.name,
+            requirement_sessions.updated_at
+     from requirement_sessions
+     join projects on projects.id = requirement_sessions.project_id
+     join project_members on project_members.project_id = projects.id
+       and project_members.user_id = requirement_sessions.user_id
+     join users on users.id = requirement_sessions.user_id
+     where users.username = $1
+     order by requirement_sessions.updated_at desc, requirement_sessions.created_at desc`,
+    [actor.username],
+  );
+  return {
+    sessions: found.rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      projectCode: row.code,
+      projectName: row.name,
+      updatedAt: row.updated_at.toISOString(),
+    })),
+  };
+}
+
+export async function createRequirementSession(
+  database: SystemDatabase,
+  actor: PublicUser,
+  projectCode: string,
+  title?: string,
+): Promise<{ session: RequirementSessionView } | { reason: string; status: number }> {
+  const project = await memberProject(database, actor, projectCode);
+  if ("reason" in project) {
+    return project;
+  }
+  const created = await database.query<{ id: string; title: string; updated_at: Date; name: string; code: string }>(
+    `insert into requirement_sessions (id, project_id, user_id, title, created_at, updated_at)
+     values (gen_random_uuid(), $1, (select id from users where username = $2), $3, now(), now())
+     returning id, title, updated_at,
+       (select name from projects where id = $1) as name,
+       (select code from projects where id = $1) as code`,
+    [project.id, actor.username, title?.trim() || "新会话"],
+  );
+  const row = created.rows[0];
+  return {
+    session: {
+      id: row.id,
+      title: row.title,
+      projectCode: row.code,
+      projectName: row.name,
+      updatedAt: row.updated_at.toISOString(),
+    },
+  };
+}
+
+/** 只允许访问当前用户自己的会话；同时校验会话仍属于指定项目。 */
+export async function resolveRequirementSession(
+  database: SystemDatabase,
+  actor: PublicUser,
+  sessionId: string,
+  projectCode?: string,
+): Promise<{ id: string; projectCode: string } | { reason: string; status: number }> {
+  const found = await database.query<{ id: string; code: string }>(
+    `select requirement_sessions.id, projects.code
+     from requirement_sessions
+     join projects on projects.id = requirement_sessions.project_id
+     join users on users.id = requirement_sessions.user_id
+     where requirement_sessions.id = $1 and users.username = $2`,
+    [sessionId, actor.username],
+  );
+  const row = found.rows[0];
+  if (!row) {
+    return { reason: "会话不存在", status: 404 };
+  }
+  if (projectCode && row.code !== projectCode) {
+    return { reason: "会话不属于该项目", status: 400 };
+  }
+  return { id: row.id, projectCode: row.code };
+}
+
 export async function postRequirementMessage(
   database: SystemDatabase,
   actor: PublicUser,
   projectCode: string,
   body: string,
-  options: { model?: ModelClient; executor?: TestExecutor } = {},
-): Promise<{ stored: true; reply: string } | { reason: string; status: number }> {
+  options: { model?: ModelClient; executor?: TestExecutor; sessionId?: string } = {},
+): Promise<{ stored: true; reply: string; sessionId: string } | { reason: string; status: number }> {
   const config = await database.readConfig();
   if (!config["model.baseUrl"] || !config["model.name"] || !config["model.apiKey"]) {
     return { reason: "会话和运维智能体不会调用模型", status: 403 };
@@ -576,11 +686,28 @@ export async function postRequirementMessage(
   if (!text) {
     return { reason: "请输入内容", status: 400 };
   }
-  const sessionId = await ownSession(database, project.id, actor.username);
+  let sessionId: string;
+  if (options.sessionId) {
+    const resolved = await resolveRequirementSession(database, actor, options.sessionId, projectCode);
+    if ("reason" in resolved) {
+      return resolved;
+    }
+    sessionId = resolved.id;
+  } else {
+    sessionId = await ownSession(database, project.id, actor.username);
+  }
   await database.query(
     `insert into requirement_messages (id, session_id, user_id, body, role, created_at)
      values (gen_random_uuid(), $1, (select id from users where username = $2), $3, 'user', now())`,
     [sessionId, actor.username, text],
+  );
+  // 首个用户消息作为会话标题，侧边栏可以直接识别；已手工命名的会话保持原样。
+  await database.query(
+    `update requirement_sessions
+     set title = case when title = '' or title = '新会话' then left($2, 24) else title end,
+         updated_at = now()
+     where id = $1`,
+    [sessionId, text],
   );
   const history = await database.query<{ role: string; body: string }>(
     "select role, body from requirement_messages where session_id = $1 order by created_at desc limit 40",
@@ -623,7 +750,7 @@ export async function postRequirementMessage(
       [sessionId, actor.username, reply],
     );
   }
-  return { stored: true, reply };
+  return { stored: true, reply, sessionId };
 }
 
 async function invokeSessionTool(
@@ -653,10 +780,22 @@ export async function listRequirementMessages(
   database: SystemDatabase,
   actor: PublicUser,
   projectCode: string,
+  options: { sessionId?: string } = {},
 ): Promise<{ messages: { role: string; body: string }[] } | { reason: string; status: number }> {
   const project = await memberProject(database, actor, projectCode);
   if ("reason" in project) {
     return project;
+  }
+  if (options.sessionId) {
+    const resolved = await resolveRequirementSession(database, actor, options.sessionId, projectCode);
+    if ("reason" in resolved) {
+      return resolved;
+    }
+    const scoped = await database.query<{ role: string; body: string }>(
+      "select role, body from requirement_messages where session_id = $1 order by created_at",
+      [resolved.id],
+    );
+    return { messages: scoped.rows };
   }
   const found = await database.query<{ role: string; body: string }>(
     `select requirement_messages.role, requirement_messages.body
@@ -781,7 +920,9 @@ async function ownSession(database: SystemDatabase, projectId: string, username:
   const existing = await database.query<{ id: string }>(
     `select requirement_sessions.id from requirement_sessions
      join users on users.id = requirement_sessions.user_id
-     where requirement_sessions.project_id = $1 and users.username = $2`,
+     where requirement_sessions.project_id = $1 and users.username = $2
+     order by requirement_sessions.updated_at desc, requirement_sessions.created_at desc
+     limit 1`,
     [projectId, username],
   );
   if (existing.rows[0]) {
