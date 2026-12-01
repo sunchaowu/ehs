@@ -144,7 +144,8 @@ describe("portal shell", () => {
     fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "请假审批" } });
     fireEvent.click(screen.getByTestId("platform/project/save"));
     expect(await screen.findByTestId("platform/project/draft")).toHaveTextContent("草稿");
-    expect(screen.getByTestId("platform/project/session")).toHaveStyle({ width: "400px" });
+    expect(screen.getByTestId("platform/project/session")).toBeInTheDocument();
+    expect(screen.getByTestId("platform/project/side")).toBeInTheDocument();
     expect(screen.getByText("会话和运维智能体不会调用模型")).toBeInTheDocument();
     expect(screen.getByTestId("platform/project/message")).toBeDisabled();
     vi.unstubAllGlobals();
@@ -859,12 +860,12 @@ describe("portal shell", () => {
   });
 
   it("lists nodes and lets an administrator register, pool, rotate and remove nodes", async () => {
-    const requests: Array<{ url: string; method?: string; body?: string }> = [];
+    const requests: Array<{ url: string; method?: string; body?: string; headers?: Record<string, string> }> = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      vi.fn(async (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
         const target = String(url);
-        requests.push({ url: target, method: init?.method, body: init?.body });
+        requests.push({ url: target, method: init?.method, body: init?.body, headers: init?.headers });
         if (target === "/api/nodes" && !init?.method) {
           return {
             ok: true,
@@ -911,10 +912,18 @@ describe("portal shell", () => {
 
     fireEvent.click(screen.getByTestId("platform/nodes/rotate-test-1"));
     expect(await screen.findByTestId("platform/nodes/token")).toHaveTextContent("rotated-token");
+    await vi.waitFor(() => {
+      const rotate = requests.find((item) => item.url === "/api/nodes/test-1/rotate-token" && item.method === "POST");
+      expect(rotate).toBeTruthy();
+      // 无 body 的轮换请求不能带 JSON content-type，否则 Fastify 会拒绝空 JSON 体。
+      expect(rotate?.headers).toBeUndefined();
+    });
 
     fireEvent.click(screen.getByTestId("platform/nodes/remove-test-1"));
     await vi.waitFor(() => {
-      expect(requests.some((item) => item.url === "/api/nodes/test-1" && item.method === "DELETE")).toBe(true);
+      const remove = requests.find((item) => item.url === "/api/nodes/test-1" && item.method === "DELETE");
+      expect(remove).toBeTruthy();
+      expect(remove?.headers).toBeUndefined();
     });
     vi.unstubAllGlobals();
   });

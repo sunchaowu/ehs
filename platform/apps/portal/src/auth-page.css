@@ -15,6 +15,33 @@ body,
   overflow: auto;
 }
 
+/* 项目工作区：左侧会话/草稿，右侧用户案例与测试操作；两侧独立滚动。 */
+.platform-project-layout {
+  min-width: 0;
+}
+
+.platform-project-side {
+  width: 460px;
+  flex: 0 0 460px;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+@media (max-width: 1080px) {
+  .platform-project-layout {
+    flex-direction: column;
+  }
+
+  .platform-project-side {
+    width: 100%;
+    flex-basis: auto;
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+
 .platform-auth {
   min-height: 100vh;
   min-height: 100dvh;

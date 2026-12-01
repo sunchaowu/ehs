@@ -1131,8 +1131,9 @@ function AccessManagementPage(props: { project: { name: string; code: string }; 
     setFeedback(null);
     const response = await fetch(url, {
       method,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      // 没有请求体时不要设置 JSON content-type，否则 Fastify 会按空 JSON 体拒绝。
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
     const payload = (await response.json().catch(() => ({}))) as { reason?: string };
     if (!response.ok) {
@@ -1360,7 +1361,8 @@ function NodeManagementPage() {
     setFeedback(null);
     const response = await fetch(url, {
       method,
-      headers: { "content-type": "application/json" },
+      // 无 body 的删除/轮换请求不能带 JSON content-type，Fastify 会拒绝空 JSON 体。
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const payload = (await response.json().catch(() => ({}))) as { reason?: string; token?: string; name?: string };
@@ -1380,7 +1382,7 @@ function NodeManagementPage() {
       extra={<Typography.Text type="secondary">共 {nodes.length} 个节点</Typography.Text>}
     >
       <Typography.Paragraph>
-        登记节点后使用安装脚本接入；接入的节点不会自动入池，需按区域加入正式池或测试池。令牌与脚本只在生成时显示一次。
+        登记节点后使用安装脚本接入。登记时的「区域」就是节点绑定：选「测试区」后点「加入测试池」，选「正式区」后点「加入正式池」；「系统运行区」节点只运行平台自身服务，不能入池。节点不会自动入池，令牌与脚本只在生成时显示一次。
       </Typography.Paragraph>
       {loadError ? <Alert type="error" showIcon message={loadError} style={{ marginBottom: 16 }} /> : null}
       {feedback ? (
@@ -1833,7 +1835,8 @@ function UserCasesCard(props: { projectCode: string; canEdit: boolean }) {
   const [busy, setBusy] = useState(false);
   const [method, setMethod] = useState("white-box");
   const [name, setName] = useState("");
-  const [steps, setSteps] = useState<UserCaseStepForm[]>([{ action: "call", target: "", value: "", expected: "" }]);
+  const emptyStep = (): UserCaseStepForm => ({ action: "call", target: `${props.projectCode}/`, value: "", expected: "" });
+  const [steps, setSteps] = useState<UserCaseStepForm[]>([emptyStep()]);
   const load = () => {
     void fetch(`/api/projects/${encodeURIComponent(props.projectCode)}/tests/cases`)
       .then(async (response) => {
@@ -1852,10 +1855,23 @@ function UserCasesCard(props: { projectCode: string; canEdit: boolean }) {
   };
   const submit = async () => {
     setFeedback(null);
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setFeedback({ type: "error", message: "请输入案例名称" });
+      return;
+    }
+    const missing = steps.findIndex((step) => !step.action.trim() || !step.target.trim());
+    if (missing >= 0) {
+      setFeedback({
+        type: "error",
+        message: `请填写第 ${missing + 1} 步的 action 和 target，例如 ${props.projectCode}/请假单.create`,
+      });
+      return;
+    }
     setBusy(true);
     const body = {
       method,
-      name,
+      name: trimmedName,
       steps: steps.map((step) => ({
         action: step.action.trim(),
         target: step.target.trim(),
@@ -1871,12 +1887,15 @@ function UserCasesCard(props: { projectCode: string; canEdit: boolean }) {
     const payload = (await response.json().catch(() => ({}))) as { reason?: string };
     setBusy(false);
     if (!response.ok) {
-      setFeedback({ type: "error", message: payload.reason ?? "案例新增失败" });
+      setFeedback({
+        type: "error",
+        message: payload.reason === "案例已存在" ? "案例已存在：名称和步骤相同的案例只能保留一条" : payload.reason ?? "案例新增失败",
+      });
       return;
     }
-    setFeedback({ type: "success", message: `案例「${name}」已新增` });
+    setFeedback({ type: "success", message: `案例「${trimmedName}」已新增` });
     setName("");
-    setSteps([{ action: "call", target: "", value: "", expected: "" }]);
+    setSteps([emptyStep()]);
     load();
   };
   const remove = (code: string) => {
@@ -1940,7 +1959,7 @@ function UserCasesCard(props: { projectCode: string; canEdit: boolean }) {
             </Space>
           ))}
           <Space wrap>
-            <Button size="small" data-testid="platform/user-cases/step-add" onClick={() => setSteps((current) => [...current, { action: "call", target: "", value: "", expected: "" }])}>添加步骤</Button>
+            <Button size="small" data-testid="platform/user-cases/step-add" onClick={() => setSteps((current) => [...current, emptyStep()])}>添加步骤</Button>
             <Button type="primary" data-testid="platform/user-cases/add" loading={busy} onClick={() => void submit()}>新增案例</Button>
           </Space>
         </div>
@@ -2096,6 +2115,16 @@ function TestResultsCard(props: { projectCode: string }) {
         </Button>
         <Typography.Text type="secondary">{tests?.candidateDigest ? `候选镜像 ${shortDigest(tests.candidateDigest)}` : "还没有候选镜像"}</Typography.Text>
       </Space>
+      {tests && !tests.candidateDigest ? (
+        <Alert
+          data-testid="platform/test-results/no-candidate"
+          type="info"
+          showIcon
+          style={{ marginTop: 12 }}
+          message="运行测试前需要先生成候选镜像"
+          description="先在项目中完成「方案确认」生成候选镜像，并将测试区节点加入测试池；否则运行测试会返回 409。"
+        />
+      ) : null}
       {reason ? <Alert type="error" showIcon message={reason} style={{ marginTop: 12 }} /> : null}
       {tests && tests.runs.length === 0 ? (
         <Empty data-testid="platform/test-results/empty" style={{ marginTop: 16 }} description="还没有测试记录" />
@@ -2356,9 +2385,11 @@ function SessionChatPage(props: {
     props.onSessionsChanged();
   };
   return (
+    <div data-testid="platform/session/layout" className="platform-project-layout" style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
     <Card
       data-testid="platform/session/page"
       className="platform-session-page"
+      style={{ flex: 1, minWidth: 0 }}
       title={
         <span data-testid="platform/session/title">
           {props.project.name} · {props.session.title || "新会话"}
@@ -2435,6 +2466,15 @@ function SessionChatPage(props: {
         </div>
       </div>
     </Card>
+    <div
+      data-testid="platform/session/side"
+      className="platform-project-side"
+      style={{ display: "flex", flexDirection: "column", gap: 16 }}
+    >
+      <UserCasesCard projectCode={props.project.code} canEdit />
+      <TestResultsCard projectCode={props.project.code} />
+    </div>
+    </div>
   );
 }
 
@@ -2497,8 +2537,7 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
   return (
     <div>
       {props.modelConfigured ? null : <Alert type="warning" showIcon message={props.modelNotice} style={{ marginBottom: 16 }} />}
-      <div data-testid="platform/project/layout" className="platform-project-layout" style={{ display: "flex", gap: 16 }}>
-        <Card data-testid="platform/project/draft" title="草稿" style={{ flex: 1 }}>
+      <Card data-testid="platform/project/draft" title="草稿">
           <Typography.Title level={3}>{props.project.name}</Typography.Title>
           <Space wrap>
           <Button
@@ -2594,7 +2633,8 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
             </div>
           ) : null}
         </Card>
-        <Card data-testid="platform/project/session" className="platform-project-session" title="会话" style={{ width: 400 }}>
+      <div data-testid="platform/project/layout" className="platform-project-layout" style={{ display: "flex", gap: 16, alignItems: "flex-start", marginTop: 16 }}>
+        <Card data-testid="platform/project/session" className="platform-project-session" title="会话" style={{ flex: 1, minWidth: 0 }}>
           <List
             data-testid="platform/project/message-list"
             locale={{ emptyText: "尚无会话记录" }}
@@ -2647,9 +2687,11 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
             </Button>
           </Form>
         </Card>
+        <div data-testid="platform/project/side" className="platform-project-side" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <UserCasesCard projectCode={props.project.code} canEdit />
+          <TestResultsCard projectCode={props.project.code} />
+        </div>
       </div>
-      <UserCasesCard projectCode={props.project.code} canEdit />
-      <TestResultsCard projectCode={props.project.code} />
     </div>
   );
 }
