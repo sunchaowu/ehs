@@ -49,6 +49,7 @@ describe("requirement session calls the model", () => {
           message: {
             role: "assistant",
             content: null,
+            reasoning: "先确认草稿编码，再新增菜单。",
             tool_calls: [
               {
                 id: "call_menu",
@@ -59,7 +60,7 @@ describe("requirement session calls the model", () => {
           },
         };
       }
-      return { message: { role: "assistant", content: "已新增请假单菜单，请在草稿中核对。" } };
+      return { message: { role: "assistant", content: "已新增请假单菜单，请在草稿中核对。", reasoning: "结果已经写入草稿，向需求人员说明。" } };
     };
     app = await buildServer({ databaseUrl, modelClient });
 
@@ -80,6 +81,11 @@ describe("requirement session calls the model", () => {
     });
     expect(sent.statusCode).toBe(201);
     expect(sent.json().reply).toBe("已新增请假单菜单，请在草稿中核对。");
+    expect(sent.json().reasoning).toContain("先确认草稿编码，再新增菜单。");
+    expect(sent.json().reasoning).toContain("结果已经写入草稿");
+    expect(sent.json().steps).toEqual([
+      { name: "add_menu", arguments: '{"name":"请假单"}', result: '{"recorded":true}' },
+    ]);
     // 第一轮带上系统提示词、工具定义与会话消息；第二轮带回工具结果
     expect(rounds.length).toBe(2);
     const system = rounds[0][0] as { role: string; content: string };
@@ -95,7 +101,12 @@ describe("requirement session calls the model", () => {
     const messages = await app.inject({ method: "GET", url: `/api/projects/${code}/messages`, cookies: { platform_session: cookie } });
     expect(messages.json().messages).toEqual([
       { role: "user", body: "帮我加一个请假单菜单" },
-      { role: "assistant", body: "已新增请假单菜单，请在草稿中核对。" },
+      {
+        role: "assistant",
+        body: "已新增请假单菜单，请在草稿中核对。",
+        reasoning: "先确认草稿编码，再新增菜单。\n\n结果已经写入草稿，向需求人员说明。",
+        steps: [{ name: "add_menu", arguments: '{"name":"请假单"}', result: '{"recorded":true}' }],
+      },
     ]);
   });
 

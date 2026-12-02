@@ -8,6 +8,9 @@ import { installInitialAdmin } from "../src/install-admin.js";
 import { buildServer } from "../src/server.js";
 
 const digest = `sha256:${"ab".repeat(32)}`;
+const manifestDigest = `sha256:${"cd".repeat(32)}`;
+const repository = "registry.internal:5000/qing-jia-shen-pi";
+const pullReference = `${repository}@${manifestDigest}`;
 
 describe("image digest and database name", () => {
   it("keeps a failed docker build from becoming an image digest", async () => {
@@ -24,19 +27,31 @@ describe("image digest and database name", () => {
       if (args[0] === "build") {
         return { code: 0, stderr: "", stdout: `${digest}\n` };
       }
-      return { code: 0, stderr: "", stdout: "" };
+      return { code: 0, stderr: `latest: digest: ${manifestDigest} size: 1234\n`, stdout: "" };
     }, {
       registry: "registry.internal",
       projectCode: "qing-jia-shen-pi",
       sourceRevision: digest,
       files: { "modules/qing-jia-shen-pi/module.ts": "export const moduleDefinition = {};\n" },
     });
-    expect(built).toEqual({ digest });
+    expect(built).toEqual({ digest: pullReference });
     expect(commands.map((command) => command[0])).toEqual(["build", "push"]);
     expect(commands[1]?.join(" ")).toContain(`registry.internal:5000/qing-jia-shen-pi:`);
     expect(registryWithPort("registry.internal:5000")).toBe("registry.internal:5000");
     expect(registryWithPort("localhost:5001/team")).toBe("localhost:5001/team");
     expect(registryWithPort("registry.internal/team")).toBe("registry.internal:5000/team");
+    const missingManifest = await runDockerBuild(async (args) => {
+      if (args[0] === "push") {
+        return { code: 0, stderr: "", stdout: "" };
+      }
+      return { code: 0, stderr: "", stdout: `${digest}\n` };
+    }, {
+      registry: "registry.internal",
+      projectCode: "qing-jia-shen-pi",
+      sourceRevision: digest,
+      files: { "modules/qing-jia-shen-pi/module.ts": "export const moduleDefinition = {};\n" },
+    });
+    expect(missingManifest).toEqual({ reason: "未读到推送后的仓库镜像摘要" });
     const rejected = await runDockerBuild(async (args) => {
       if (args[0] === "push") {
         return { code: 1, stderr: "镜像库拒绝推送", stdout: "" };

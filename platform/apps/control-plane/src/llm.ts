@@ -12,11 +12,19 @@ export type ToolDefinition = {
   function: { name: string; description: string; parameters: Record<string, unknown> };
 };
 
+export type AssistantChatMessage = {
+  role: "assistant";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  /** DeepSeek 等兼容服务在非流式响应里返回的思考过程。 */
+  reasoning?: string;
+};
+
 export type ModelClient = (input: {
   config: ModelConfig;
   messages: ChatMessage[];
   tools: ToolDefinition[];
-}) => Promise<{ message: { role: "assistant"; content: string | null; tool_calls?: ToolCall[] } } | { reason: string }>;
+}) => Promise<{ message: AssistantChatMessage } | { reason: string }>;
 
 /**
  * OpenAI Chat Completions 兼容客户端。地址按模型配置拼在 baseUrl 后，
@@ -43,7 +51,14 @@ export function createModelClient(timeoutMs = 60_000): ModelClient {
         return { reason: `模型调用失败（HTTP ${response.status}）${trimmed ? `：${trimmed}` : ""}` };
       }
       const body = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> } }>;
+        choices?: Array<{
+          message?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+            tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+          };
+        }>;
       };
       const choice = body.choices?.[0]?.message;
       if (!choice) {
@@ -54,7 +69,15 @@ export function createModelClient(timeoutMs = 60_000): ModelClient {
         type: "function",
         function: { name: call.function?.name ?? "", arguments: call.function?.arguments ?? "{}" },
       }));
-      return { message: { role: "assistant", content: choice.content ?? null, tool_calls: toolCalls.length > 0 ? toolCalls : undefined } };
+      const reasoning = choice.reasoning_content ?? choice.reasoning ?? undefined;
+      return {
+        message: {
+          role: "assistant",
+          content: choice.content ?? null,
+          tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+          reasoning: reasoning ?? undefined,
+        },
+      };
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         return { reason: `模型调用超时（${Math.round(timeoutMs / 1000)} 秒）` };

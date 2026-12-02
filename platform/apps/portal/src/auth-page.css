@@ -103,3 +103,195 @@ body,
     width: 100% !important;
   }
 }
+
+/* 需求会话：参考 deepseek-harness 的会话流排版与思考链折叠行。 */
+.platform-session-page .ant-card-body {
+  padding: 0 20px 20px;
+}
+
+.dsh-message {
+  display: flex;
+  max-width: 100%;
+  margin-bottom: 12px;
+}
+
+.dsh-message-assistant {
+  justify-content: flex-start;
+}
+
+.dsh-message-user {
+  justify-content: flex-end;
+}
+
+.dsh-message-card {
+  width: min(100%, 760px);
+  min-width: 0;
+}
+
+.dsh-message-user .dsh-message-card {
+  width: auto;
+  max-width: min(70%, 560px);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #f2f3f5;
+}
+
+.dsh-message-main {
+  min-width: 0;
+}
+
+.dsh-message-role {
+  display: block;
+  margin-bottom: 4px;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.dsh-message-body {
+  margin: 0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
+.dsh-reasoning {
+  margin-bottom: 8px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.dsh-disclosure {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #595959;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.dsh-disclosure-icon {
+  flex: none;
+  color: #8c8c8c;
+}
+
+.dsh-disclosure-title {
+  flex: none;
+  color: #595959;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dsh-disclosure-dot {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 6px;
+  border-radius: 50%;
+  background: #bfbfbf;
+}
+
+.dsh-disclosure-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-disclosure-arrow {
+  flex: none;
+  color: #bfbfbf;
+  font-size: 10px;
+  transition: transform 120ms ease;
+}
+
+.dsh-disclosure-arrow-open {
+  transform: rotate(180deg);
+}
+
+.dsh-reasoning-body {
+  padding: 4px 0 8px 22px;
+  color: #8c8c8c;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dsh-tools {
+  margin-bottom: 8px;
+}
+
+.dsh-tool-row {
+  border-radius: 8px;
+  padding: 2px 0;
+}
+
+.dsh-tool-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #595959;
+  font-size: 13px;
+  line-height: 22px;
+  list-style: none;
+}
+
+.dsh-tool-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dsh-tool-name {
+  flex: none;
+}
+
+.dsh-tool-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-tool-body {
+  padding: 6px 0 8px 22px;
+}
+
+.dsh-tool-label {
+  margin-top: 4px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.dsh-tool-body pre {
+  margin: 2px 0 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f6f7f9;
+  color: #434343;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.platform-session-page .ant-input-textarea textarea {
+  border-radius: 14px;
+  padding: 10px 14px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.04);
+}
+

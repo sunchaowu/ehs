@@ -16,6 +16,7 @@ export type ImageBuildInput = {
 };
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
+const manifestDigestPattern = /digest:\s*(sha256:[a-f0-9]{64})/gi;
 const runtimeAssets = ["package.json", "index.mjs", "server.mjs"] as const;
 const runtimeDependencies = ["pg"] as const;
 
@@ -183,24 +184,31 @@ export async function runDockerBuild(
       await writeFile(target, content);
     }
     await writeFile(join(directory, "Dockerfile"), imageDockerfile());
-    const tag = `${registryWithPort(input.registry)}/${input.projectCode}:${input.sourceRevision.replace(/^sha256:/, "").slice(0, 12)}`;
+    const repository = `${registryWithPort(input.registry)}/${input.projectCode}`;
+    const tag = `${repository}:${input.sourceRevision.replace(/^sha256:/, "").slice(0, 12)}`;
     const result = await runner(["build", "-q", "-t", tag, directory]);
     if (result.code !== 0) {
       return { reason: result.stderr.trim() || result.stdout.trim() || "镜像构建失败" };
     }
-    const digest = result.stdout
+    // docker build -q 输出的是本地镜像 ID，不是仓库摘要；节点只能按仓库摘要拉取。
+    const built = result.stdout
       .trim()
       .split(/\s+/)
       .filter((line) => digestPattern.test(line))
       .at(-1);
-    if (!digest) {
+    if (!built) {
       return { reason: "镜像摘要无效" };
     }
     const pushed = await runner(["push", tag]);
     if (pushed.code !== 0) {
       return { reason: pushed.stderr.trim() || pushed.stdout.trim() || "镜像推送失败" };
     }
-    return { digest };
+    const manifest = [...`${pushed.stdout}\n${pushed.stderr}`.matchAll(manifestDigestPattern)]
+      .at(-1)?.[1];
+    if (!manifest || !digestPattern.test(manifest)) {
+      return { reason: "未读到推送后的仓库镜像摘要" };
+    }
+    return { digest: `${repository}@${manifest}` };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

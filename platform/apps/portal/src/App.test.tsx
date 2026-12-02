@@ -306,6 +306,63 @@ describe("portal shell", () => {
     vi.unstubAllGlobals();
   });
 
+  it("renders the agent thought chain and tool steps in the session", async () => {
+    localStorage.clear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        const target = String(url);
+        if (target === "/api/projects") {
+          return {
+            ok: true,
+            json: async () => ({
+              projects: [{ name: "请假审批", code: "qing-jia-shen-pi", containerGroup: "qing-jia-shen-pi", projectAdmin: true }],
+            }),
+          };
+        }
+        if (target === "/api/sessions") {
+          return {
+            ok: true,
+            json: async () => ({
+              sessions: [
+                { id: "s1", title: "请假流程", projectCode: "qing-jia-shen-pi", projectName: "请假审批", updatedAt: "2026-12-02T10:00:00.000Z" },
+              ],
+            }),
+          };
+        }
+        if (target === "/api/sessions/s1/messages" && init?.method !== "POST") {
+          return {
+            ok: true,
+            json: async () => ({
+              messages: [
+                {
+                  role: "assistant",
+                  body: "已新增请假单。",
+                  reasoning: "先确认草稿里的菜单编码，再调用 add_menu。\n编码由平台生成，不手工编造。",
+                  steps: [
+                    { name: "add_menu", arguments: '{"name":"请假单"}', result: '{"recorded":true}' },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      }),
+    );
+    render(<App session={admin} title="企业应用平台" modelConfigured={true} />);
+    fireEvent.click(await screen.findByTestId("platform/shell/session-s1"));
+    expect(await screen.findByTestId("platform/session/message-reasoning")).toHaveTextContent("先确认草稿里的菜单编码");
+    expect(screen.getByTestId("platform/session/message-steps")).toHaveTextContent("工具调用 · add_menu");
+    expect(screen.queryByText(/编码由平台生成，不手工编造。/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("platform/session/message-reasoning").querySelector("button")!);
+    expect(await screen.findByText(/编码由平台生成，不手工编造。/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText("工具调用 · add_menu"));
+    expect(await screen.findByText(/"recorded": true/)).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
   it("shows test results and replays a record", async () => {
     const requests: Array<{ url: string; method?: string }> = [];
     vi.stubGlobal(

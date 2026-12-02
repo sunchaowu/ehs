@@ -128,6 +128,9 @@ create table if not exists requirement_messages (
 );
 
 alter table requirement_messages add column if not exists role text not null default 'user';
+-- 需求会话的思维链与工具步骤随助手消息一起保存，界面按会话回放。
+alter table requirement_messages add column if not exists reasoning text not null default '';
+alter table requirement_messages add column if not exists steps jsonb not null default '[]'::jsonb;
 
 create table if not exists draft_records (
   id uuid primary key,

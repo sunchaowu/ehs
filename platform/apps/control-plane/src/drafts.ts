@@ -21,6 +21,25 @@ const workflowSteps = ["submit", "approve", "record"];
 
 type ManagedProject = { id: string };
 
+export type SessionToolStep = { name: string; arguments: string; result: string };
+export type RequirementMessageView = {
+  role: string;
+  body: string;
+  reasoning?: string;
+  steps?: SessionToolStep[];
+};
+
+function messageView(row: { role: string; body: string; reasoning: string; steps: unknown }): RequirementMessageView {
+  const steps = Array.isArray(row.steps) ? (row.steps as SessionToolStep[]) : [];
+  const reasoning = typeof row.reasoning === "string" ? row.reasoning : "";
+  return {
+    role: row.role,
+    body: row.body,
+    ...(reasoning ? { reasoning } : {}),
+    ...(steps.length > 0 ? { steps } : {}),
+  };
+}
+
 export async function addMenu(
   database: SystemDatabase,
   actor: PublicUser,
@@ -679,7 +698,7 @@ export async function postRequirementMessage(
     provisioner?: DatabaseProvisioner;
     imageBuilder?: ImageBuilder;
   } = {},
-): Promise<{ stored: true; reply: string; sessionId: string } | { reason: string; status: number }> {
+): Promise<{ stored: true; reply: string; sessionId: string; reasoning?: string; steps?: SessionToolStep[] } | { reason: string; status: number }> {
   const config = await database.readConfig();
   if (!config["model.baseUrl"] || !config["model.name"] || !config["model.apiKey"]) {
     return { reason: "会话和运维智能体不会调用模型", status: 403 };
@@ -729,6 +748,8 @@ export async function postRequirementMessage(
   const model = options.model ?? createModelClient();
   const tools = sessionToolDefinitions();
   let reply = "";
+  const reasoningParts: string[] = [];
+  const steps: SessionToolStep[] = [];
   for (let round = 0; round < 4; round += 1) {
     const result = await model({
       config: { baseUrl: config["model.baseUrl"], name: config["model.name"], apiKey: config["model.apiKey"] },
@@ -739,6 +760,10 @@ export async function postRequirementMessage(
       return { reason: result.reason, status: 502 };
     }
     const message = result.message;
+    const reasoning = message.reasoning?.trim();
+    if (reasoning) {
+      reasoningParts.push(reasoning);
+    }
     if (!message.tool_calls || message.tool_calls.length === 0) {
       reply = message.content ?? "";
       break;
@@ -750,17 +775,30 @@ export async function postRequirementMessage(
         provisioner: options.provisioner,
         imageBuilder: options.imageBuilder,
       });
-      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(outcome) });
+      const serialized = JSON.stringify(outcome);
+      messages.push({ role: "tool", tool_call_id: call.id, content: serialized });
+      steps.push({
+        name: call.function.name,
+        arguments: call.function.arguments,
+        result: serialized.length > 600 ? `${serialized.slice(0, 600)}…` : serialized,
+      });
     }
   }
+  const reasoning = reasoningParts.join("\n\n");
   if (reply.trim()) {
     await database.query(
-      `insert into requirement_messages (id, session_id, user_id, body, role, created_at)
-       values (gen_random_uuid(), $1, (select id from users where username = $2), $3, 'assistant', now())`,
-      [sessionId, actor.username, reply],
+      `insert into requirement_messages (id, session_id, user_id, body, role, reasoning, steps, created_at)
+       values (gen_random_uuid(), $1, (select id from users where username = $2), $3, 'assistant', $4, $5::jsonb, now())`,
+      [sessionId, actor.username, reply, reasoning, JSON.stringify(steps)],
     );
   }
-  return { stored: true, reply, sessionId };
+  return {
+    stored: true,
+    reply,
+    sessionId,
+    ...(reasoning ? { reasoning } : {}),
+    ...(steps.length > 0 ? { steps } : {}),
+  };
 }
 
 async function invokeSessionTool(
@@ -791,7 +829,7 @@ export async function listRequirementMessages(
   actor: PublicUser,
   projectCode: string,
   options: { sessionId?: string } = {},
-): Promise<{ messages: { role: string; body: string }[] } | { reason: string; status: number }> {
+): Promise<{ messages: RequirementMessageView[] } | { reason: string; status: number }> {
   const project = await memberProject(database, actor, projectCode);
   if ("reason" in project) {
     return project;
@@ -801,14 +839,14 @@ export async function listRequirementMessages(
     if ("reason" in resolved) {
       return resolved;
     }
-    const scoped = await database.query<{ role: string; body: string }>(
-      "select role, body from requirement_messages where session_id = $1 order by created_at",
+    const scoped = await database.query<{ role: string; body: string; reasoning: string; steps: unknown }>(
+      "select role, body, reasoning, steps from requirement_messages where session_id = $1 order by created_at",
       [resolved.id],
     );
-    return { messages: scoped.rows };
+    return { messages: scoped.rows.map(messageView) };
   }
-  const found = await database.query<{ role: string; body: string }>(
-    `select requirement_messages.role, requirement_messages.body
+  const found = await database.query<{ role: string; body: string; reasoning: string; steps: unknown }>(
+    `select requirement_messages.role, requirement_messages.body, requirement_messages.reasoning, requirement_messages.steps
      from requirement_messages
      join requirement_sessions on requirement_sessions.id = requirement_messages.session_id
      join users on users.id = requirement_sessions.user_id
@@ -816,7 +854,7 @@ export async function listRequirementMessages(
      order by requirement_messages.created_at`,
     [project.id, actor.username],
   );
-  return { messages: found.rows };
+  return { messages: found.rows.map(messageView) };
 }
 
 export async function applyTool(

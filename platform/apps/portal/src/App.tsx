@@ -1,4 +1,4 @@
-import { HomeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SettingOutlined, AppstoreOutlined, CloudOutlined, TeamOutlined, SafetyCertificateOutlined, ClusterOutlined, MessageOutlined, SendOutlined, ReloadOutlined } from "@ant-design/icons";
+import { HomeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SettingOutlined, AppstoreOutlined, CloudOutlined, TeamOutlined, SafetyCertificateOutlined, ClusterOutlined, MessageOutlined, SendOutlined, ReloadOutlined, BulbOutlined, ToolOutlined, DownOutlined } from "@ant-design/icons";
 import { Alert, Avatar, Button, Card, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Form, Input, InputNumber, Layout, List, Menu, Select, Space, Spin, Switch, Tag, Typography, type MenuProps } from "antd";
 import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
@@ -78,6 +78,65 @@ type ManagedNodeView = {
   projectCount: number;
   gateway: string;
 };
+
+type ChatStepView = { name: string; arguments: string; result: string };
+type ChatMessageView = { role: string; body: string; reasoning?: string; steps?: ChatStepView[] };
+
+function prettyJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function ReasoningDisclosure(props: { text: string; testId: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = props.text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const summary = (lines[0] ?? "").replaceAll("**", "");
+  return (
+    <div data-testid={props.testId} className="dsh-reasoning" data-expanded={expanded || undefined} data-variant="think">
+      <button
+        type="button"
+        className="dsh-disclosure"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <BulbOutlined className="dsh-disclosure-icon" />
+        <span className="dsh-disclosure-title">思考</span>
+        <span className="dsh-disclosure-dot" />
+        <span className="dsh-disclosure-summary">{summary}</span>
+        <DownOutlined className={expanded ? "dsh-disclosure-arrow dsh-disclosure-arrow-open" : "dsh-disclosure-arrow"} />
+      </button>
+      {expanded ? <div className="dsh-reasoning-body">{props.text}</div> : null}
+    </div>
+  );
+}
+
+function ToolStepsDisclosure(props: { steps: ChatStepView[]; testId: string }) {
+  return (
+    <div data-testid={props.testId} className="dsh-tools">
+      {props.steps.map((step, index) => (
+        <details key={`${step.name}-${index}`} className="dsh-tool-row">
+          <summary className="dsh-tool-summary">
+            <ToolOutlined className="dsh-tool-icon" />
+            <span className="dsh-tool-name">工具调用 · {step.name}</span>
+            <span className="dsh-tool-preview">{prettyJson(step.arguments).replace(/\s+/g, " ").slice(0, 72)}</span>
+          </summary>
+          <div className="dsh-tool-body">
+            <div className="dsh-tool-label">参数</div>
+            <pre>{prettyJson(step.arguments)}</pre>
+            <div className="dsh-tool-label">结果</div>
+            <pre>{prettyJson(step.result)}</pre>
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
 
 export type PluginSummary = {
   id: string;
@@ -1996,7 +2055,7 @@ function SessionChatPage(props: {
   onOpenSession: (session: RequirementSessionSummary) => void;
   onSessionsChanged: () => void;
 }) {
-  const [messages, setMessages] = useState<Array<{ role: string; body: string }>>([]);
+  const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [reason, setReason] = useState("");
@@ -2008,8 +2067,15 @@ function SessionChatPage(props: {
         if (!response.ok) {
           return [];
         }
-        const body = (await response.json()) as { messages?: Array<{ role?: string; body: string }> };
-        return (body.messages ?? []).map((item) => ({ role: item.role === "assistant" ? "assistant" : "user", body: item.body }));
+        const body = (await response.json()) as {
+          messages?: Array<{ role?: string; body: string; reasoning?: string; steps?: ChatStepView[] }>;
+        };
+        return (body.messages ?? []).map((item) => ({
+          role: item.role === "assistant" ? "assistant" : "user",
+          body: item.body,
+          ...(item.reasoning ? { reasoning: item.reasoning } : {}),
+          ...(item.steps && item.steps.length > 0 ? { steps: item.steps } : {}),
+        }));
       })
       .then((list) => {
         setMessages(list);
@@ -2090,20 +2156,19 @@ function SessionChatPage(props: {
               <div
                 key={`${item.role}-${index}`}
                 data-testid="platform/session/message"
-                style={{ display: "flex", justifyContent: item.role === "assistant" ? "flex-start" : "flex-end", marginBottom: 12 }}
+                className={item.role === "assistant" ? "dsh-message dsh-message-assistant" : "dsh-message dsh-message-user"}
               >
-                <div
-                  style={{
-                    maxWidth: "82%",
-                    padding: "10px 14px",
-                    borderRadius: 8,
-                    background: item.role === "assistant" ? "#f5f5f5" : "#e6f4ff",
-                  }}
-                >
-                  <Typography.Text type="secondary" style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
-                    {item.role === "assistant" ? "方案分析师" : "我"}
-                  </Typography.Text>
-                  <Typography.Paragraph style={{ margin: 0, whiteSpace: "pre-wrap" }}>{item.body}</Typography.Paragraph>
+                <div className="dsh-message-card">
+                  {item.role === "assistant" && item.reasoning ? (
+                    <ReasoningDisclosure text={item.reasoning} testId="platform/session/message-reasoning" />
+                  ) : null}
+                  {item.role === "assistant" && item.steps && item.steps.length > 0 ? (
+                    <ToolStepsDisclosure steps={item.steps} testId="platform/session/message-steps" />
+                  ) : null}
+                  <div className="dsh-message-main">
+                    <span className="dsh-message-role">{item.role === "assistant" ? "方案分析师" : "我"}</span>
+                    <Typography.Paragraph className="dsh-message-body">{item.body}</Typography.Paragraph>
+                  </div>
                 </div>
               </div>
             ))
@@ -2119,7 +2184,7 @@ function SessionChatPage(props: {
             placeholder={props.modelConfigured ? "描述需要的菜单、数据、流程或授权，Enter 发送，Shift+Enter 换行" : props.modelNotice}
             disabled={!props.modelConfigured || sending}
             onPressEnter={(event) => {
-              if (!event.shiftKey) {
+              if (!event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void send();
               }
@@ -2155,7 +2220,7 @@ function SessionChatPage(props: {
 function ProjectPage(props: { project: { name: string; code: string }; modelConfigured: boolean; modelNotice: string }) {
   const [reason, setReason] = useState("");
   const [templateState, setTemplateState] = useState("");
-  const [messages, setMessages] = useState<Array<{ role: string; body: string }>>([]);
+  const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [sending, setSending] = useState(false);
   const loadMessages = () => {
     void fetch(`/api/projects/${props.project.code}/messages`)
@@ -2163,8 +2228,15 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
         if (!response.ok) {
           return [];
         }
-        const body = (await response.json()) as { messages?: Array<{ role?: string; body: string }> };
-        return (body.messages ?? []).map((item) => ({ role: item.role === "assistant" ? "assistant" : "user", body: item.body }));
+        const body = (await response.json()) as {
+          messages?: Array<{ role?: string; body: string; reasoning?: string; steps?: ChatStepView[] }>;
+        };
+        return (body.messages ?? []).map((item) => ({
+          role: item.role === "assistant" ? "assistant" : "user",
+          body: item.body,
+          ...(item.reasoning ? { reasoning: item.reasoning } : {}),
+          ...(item.steps && item.steps.length > 0 ? { steps: item.steps } : {}),
+        }));
       })
       .then(setMessages)
       .catch(() => setMessages([]));
@@ -2223,10 +2295,19 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
             renderItem={(item) => (
               <List.Item
                 data-testid="platform/project/message-item"
+                className={item.role === "assistant" ? "dsh-message dsh-message-assistant" : "dsh-message dsh-message-user"}
                 style={{ display: "block", borderBottom: "none", paddingBlock: 4 }}
               >
-                <Tag color={item.role === "assistant" ? "blue" : "default"}>{item.role === "assistant" ? "方案分析师" : "我"}</Tag>
-                <Typography.Paragraph style={{ marginBottom: 0, whiteSpace: "pre-wrap" }}>{item.body}</Typography.Paragraph>
+                {item.role === "assistant" && item.reasoning ? (
+                  <ReasoningDisclosure text={item.reasoning} testId="platform/project/message-reasoning" />
+                ) : null}
+                {item.role === "assistant" && item.steps && item.steps.length > 0 ? (
+                  <ToolStepsDisclosure steps={item.steps} testId="platform/project/message-steps" />
+                ) : null}
+                <div className="dsh-message-main">
+                  <span className="dsh-message-role">{item.role === "assistant" ? "方案分析师" : "我"}</span>
+                  <Typography.Paragraph className="dsh-message-body">{item.body}</Typography.Paragraph>
+                </div>
               </List.Item>
             )}
           />
@@ -2249,10 +2330,17 @@ function ProjectPage(props: { project: { name: string; code: string }; modelConf
             }}
           >
             <Form.Item name="body">
-              <Input
+              <Input.TextArea
                 data-testid="platform/project/message"
-                placeholder={props.modelConfigured ? "描述需要的菜单、数据、流程或授权" : props.modelNotice}
+                autoSize={{ minRows: 2, maxRows: 6 }}
+                placeholder={props.modelConfigured ? "描述需要的菜单、数据、流程或授权，Enter 发送，Shift+Enter 换行" : props.modelNotice}
                 disabled={!props.modelConfigured || sending}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
               />
             </Form.Item>
             {reason ? <Alert type="error" showIcon message={reason} /> : null}
