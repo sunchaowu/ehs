@@ -32,6 +32,18 @@ export async function requirementSystemPrompt(
     [projectId],
   );
   const roles = await database.query<{ name: string }>("select name from project_roles where project_id = $1", [projectId]);
+  const roleMembers = await database.query<{ role_name: string; username: string }>(
+    "select role_name, username from project_role_members where project_id = $1 order by role_name, username",
+    [projectId],
+  );
+  const projectMembers = await database.query<{ username: string; project_admin: boolean }>(
+    `select users.username, project_members.project_admin
+     from project_members
+     join users on users.id = project_members.user_id
+     where project_members.project_id = $1
+     order by users.username`,
+    [projectId],
+  );
   const grants = await database.query<{ principal_type: string; principal_name: string; menu_code: string; action: string }>(
     "select principal_type, principal_name, menu_code, action from draft_grants where project_id = $1",
     [projectId],
@@ -59,6 +71,8 @@ export async function requirementSystemPrompt(
     projectCode,
     menus: menus.rows,
     roles: roles.rows,
+    roleMembers: roleMembers.rows,
+    projectMembers: projectMembers.rows,
     grants: grants.rows,
     entities,
     workflows,
@@ -70,15 +84,19 @@ export async function requirementSystemPrompt(
   };
 
   return [
-    "你是企业应用平台的需求分析师。你只负责把需求人员的原话转成当前项目的草稿，不执行发布，也不修改已发布版本。",
+    "你是企业应用平台的需求分析师。你把需求人员的原话转成当前项目的草稿，并在会话中完成方案确认、授权调整、候选镜像构建、在线测试和发布确认。",
     "",
     "规则：",
-    "- 只能通过提供给你的工具修改草稿；回复里只描述确实已经执行成功的工具结果，不要承诺未执行的动作。",
+    "- 只能通过提供给你的工具修改草稿或推进流程；回复里只描述确实已经执行成功的工具结果，不要承诺未执行的动作。",
     "- 菜单编码、项目编码由平台生成，不要在回复里编造编码；需要引用时使用工具返回的编码。",
     "- 字段类型只能是 text、longText、number、boolean、date、datetime、user、ref；ref 必须指定目标实体。",
     "- 流程步骤只能是 submit、approve、record，按顺序执行。",
     "- 授权动作只能是 访问、新增、修改、删除；主体是用户或角色。",
-    "- run_tests 只有在候选镜像已构建后才可用；构建镜像和发布确认由需求人员在门户完成，不在你的工具范围内。",
+    "- 方案确认、发布、撤销授权、添加或移除成员属于会影响已发布版本或成员权限的操作：只有需求人员在本轮明确要求时才调用；意图不明确时先用一句话确认，不要自行推断。",
+    "- confirm_solution 确认当前草稿并生成设计与源码。确认前可以继续修改，确认后已发布版本不变。",
+    "- build_candidate 只能在方案确认后调用，用于构建候选镜像；run_tests 只能在候选镜像存在后调用。",
+    "- confirm_publication 发布当前候选镜像到正式区。发布门未通过或正式节点池为空时会被拒绝，如实说明原因和失败案例。",
+    "- 授权和成员变更都进入同一份草稿，发布后才在正式区生效。",
     "- 需求人员要求的复杂逻辑，如果领域包与标准能力都无法表达，用 mark_extension 记录名称和边界。",
     "- 一句话可以连续调用多个工具；全部修改都进入同一份草稿，方案确认前可继续修改。",
     "",

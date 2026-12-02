@@ -151,58 +151,51 @@ describe("portal shell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the real solution diff and confirms the draft", async () => {
-    const requests: Array<{ url: string; method?: string }> = [];
+  it("completes solution confirmation and authorization in the conversation", async () => {
+    const requests: Array<{ url: string; method?: string; body?: string }> = [];
+    let messages: Array<{ role: string; body: string }> = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: { method?: string }) => {
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
         const target = String(url);
-        requests.push({ url: target, method: init?.method });
+        requests.push({ url: target, method: init?.method, body: init?.body });
         if (target === "/api/projects") {
           return { ok: true, json: async () => ({ project: { name: "请假审批", code: "qing-jia-shen-pi" } }) };
         }
-        if (target.endsWith("/change")) {
-          return {
-            ok: true,
-            json: async () => ({
-              change: {
-                added: { menus: [{ code: "qing-jia-dan", name: "请假单", parent_code: null }], grants: [] },
-                modified: [
-                  {
-                    kind: "grant",
-                    principal_type: "role",
-                    principal_name: "审批人",
-                    menu_code: "qing-jia-dan",
-                    added_actions: ["修改"],
-                    removed_actions: ["访问"],
-                  },
-                ],
-                removed: { menus: [{ code: "gong-gao", name: "公告", parent_code: null }], grants: [] },
-              },
-            }),
-          };
+        if (target.endsWith("/messages") && init?.method === "POST") {
+          const body = JSON.parse(init.body ?? "{}") as { body?: string };
+          messages = [
+            { role: "user", body: body.body ?? "" },
+            { role: "assistant", body: "已确认方案，源码版本 sha256:abc；已为 alice 授予请假单的访问权限。" },
+          ];
+          return { ok: true, json: async () => ({ stored: true, reply: messages[1].body, sessionId: "s1" }) };
         }
-        if (target.endsWith("/confirm") && init?.method === "POST") {
-          return { ok: true, json: async () => ({ sourceRevision: "sha256:abc" }) };
+        if (target.endsWith("/messages")) {
+          return { ok: true, json: async () => ({ messages }) };
         }
         return { ok: true, json: async () => ({}) };
       }),
     );
-    render(<App session={admin} title="企业应用平台" />);
+    render(<App session={admin} title="企业应用平台" modelConfigured={true} />);
     fireEvent.click(screen.getByTestId("platform/project/new"));
     fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "请假审批" } });
     fireEvent.click(screen.getByTestId("platform/project/save"));
-    fireEvent.click(await screen.findByTestId("platform/project/solution"));
-    expect(await screen.findByTestId("platform/solution/page")).toHaveTextContent("方案确认");
-    expect(await screen.findByTestId("platform/solution/added-menu")).toHaveTextContent("请假单（qing-jia-dan）");
-    expect(screen.getByTestId("platform/solution/modified-item")).toHaveTextContent("新增动作 修改；移除动作 访问");
-    expect(screen.getByTestId("platform/solution/removed-menu")).toHaveTextContent("公告（gong-gao）");
-    expect(requests.some((item) => item.url.endsWith("/change") && item.method === undefined)).toBe(true);
-    fireEvent.click(screen.getByTestId("platform/solution/confirm"));
-    expect(await screen.findByText("方案已确认，源码版本 sha256:abc")).toBeInTheDocument();
-    expect(requests.some((item) => item.url.endsWith("/confirm") && item.method === "POST")).toBe(true);
-    fireEvent.click(screen.getByTestId("platform/solution/back"));
     expect(await screen.findByTestId("platform/project/draft")).toBeInTheDocument();
+    expect(screen.queryByTestId("platform/project/solution")).toBeNull();
+    expect(screen.queryByTestId("platform/project/access")).toBeNull();
+    expect(screen.queryByTestId("platform/project/release")).toBeNull();
+    expect(screen.queryByTestId("platform/project/publish")).toBeNull();
+
+    fireEvent.change(await screen.findByTestId("platform/project/message"), {
+      target: { value: "确认方案，并给 alice 授权访问请假单" },
+    });
+    fireEvent.click(screen.getByTestId("platform/project/send"));
+    expect(await screen.findByText("已确认方案，源码版本 sha256:abc；已为 alice 授予请假单的访问权限。")).toBeInTheDocument();
+    expect(
+      requests.some((item) => item.url.endsWith("/messages") && item.method === "POST" && item.body?.includes("确认方案")),
+    ).toBe(true);
+    expect(requests.some((item) => item.url.endsWith("/confirm"))).toBe(false);
+    expect(requests.some((item) => item.url.endsWith("/grants"))).toBe(false);
     vi.unstubAllGlobals();
   });
 
@@ -310,60 +303,6 @@ describe("portal shell", () => {
       ).toBe(true);
     });
     expect(await screen.findByTestId("platform/session/title")).toHaveTextContent("请假审批 · 新会话");
-    vi.unstubAllGlobals();
-  });
-
-  it("shows a node that has not reported healthy on the release check", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (String(url).endsWith("/release")) {
-          return { ok: true, json: async () => ({ published: false, nodes: [{ name: "prod-1", healthy: false, reason: "尚未报告" }] }) };
-        }
-        return { ok: true, json: async () => ({ project: { name: "请假审批", code: "qing-jia-shen-pi" } }) };
-      }),
-    );
-    render(<App session={admin} title="企业应用平台" />);
-    fireEvent.click(screen.getByTestId("platform/project/new"));
-    fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "请假审批" } });
-    fireEvent.click(screen.getByTestId("platform/project/save"));
-    fireEvent.click(await screen.findByTestId("platform/project/release"));
-    expect(await screen.findByText("prod-1：尚未报告")).toBeInTheDocument();
-    vi.unstubAllGlobals();
-  });
-
-  it("shows the container group and design summary on the release check", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (String(url).endsWith("/release")) {
-          return {
-            ok: true,
-            json: async () => ({
-              published: false,
-              containerGroup: "leave",
-              otherProjects: [{ code: "leave", name: "请假" }],
-              designSummary: ["入库"],
-              candidateDigest: "sha256:abc",
-              testResult: { required: false },
-              nodes: [],
-            }),
-          };
-        }
-        return { ok: true, json: async () => ({ project: { name: "库存", code: "stock" } }) };
-      }),
-    );
-    render(<App session={admin} title="企业应用平台" />);
-    fireEvent.click(screen.getByTestId("platform/project/new"));
-    fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "库存" } });
-    fireEvent.click(screen.getByTestId("platform/project/save"));
-    fireEvent.click(await screen.findByTestId("platform/project/release"));
-    const summary = await screen.findByTestId("platform/project/release-summary");
-    expect(summary).toHaveTextContent("容器组 leave");
-    expect(summary).toHaveTextContent("同组项目 请假");
-    expect(summary).toHaveTextContent("设计 入库");
-    expect(screen.getByTestId("platform/project/open-entry")).toHaveAttribute("href", "/p/stock");
-    expect(summary).toHaveTextContent("测试未设为发布门槛");
     vi.unstubAllGlobals();
   });
 
@@ -579,56 +518,6 @@ describe("portal shell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("blocks publishing until the current candidate passes all tests", async () => {
-    const requests: Array<{ url: string; method?: string }> = [];
-    let passed = false;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init?: { method?: string }) => {
-        const target = String(url);
-        requests.push({ url: target, method: init?.method });
-        if (target.endsWith("/publish") && init?.method === "POST") {
-          return { ok: true, json: async () => ({ published: true }) };
-        }
-        if (target.endsWith("/release")) {
-          return {
-            ok: true,
-            json: async () => ({
-              published: false,
-              nodes: [],
-              candidateDigest: "sha256:abc",
-              testResult: { required: true, passed, failedCases: passed ? [] : ["新增请假单"] },
-            }),
-          };
-        }
-        return { ok: true, json: async () => ({ project: { name: "请假审批", code: "qing-jia-shen-pi" } }) };
-      }),
-    );
-    render(<App session={admin} title="企业应用平台" />);
-    fireEvent.click(screen.getByTestId("platform/project/new"));
-    fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "请假审批" } });
-    fireEvent.click(screen.getByTestId("platform/project/save"));
-    fireEvent.click(await screen.findByTestId("platform/project/release"));
-    const publishButton = await screen.findByTestId("platform/project/publish");
-    expect(publishButton).toBeDisabled();
-    expect(await screen.findByTestId("platform/project/publish-blocked")).toHaveTextContent("新增请假单");
-    fireEvent.click(publishButton);
-    expect(requests.some((item) => item.url.endsWith("/publish") && item.method === "POST")).toBe(false);
-
-    passed = true;
-    fireEvent.click(screen.getByTestId("platform/project/release"));
-    await vi.waitFor(() => {
-      expect(publishButton).not.toBeDisabled();
-    });
-    fireEvent.click(publishButton);
-    await vi.waitFor(() => {
-      expect(requests.some((item) => item.url.endsWith("/publish") && item.method === "POST")).toBe(true);
-      // 发布成功后会再次读取 release 刷新状态，等它完成后再还原 stub，避免 pending fetch 落到真实 fetch。
-      expect(requests.filter((item) => item.url.endsWith("/release")).length).toBeGreaterThanOrEqual(3);
-    });
-    vi.unstubAllGlobals();
-  });
-
   it("renders system, plugin, model, and personal settings", () => {
     const config = {
       "platform.title": "企业应用平台",
@@ -787,41 +676,12 @@ describe("portal shell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("manages project members, roles and grants from the project page", async () => {
-    const requests: Array<{ url: string; method?: string; body?: string }> = [];
+  it("keeps project member setup and code hints on the creation form", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
-        const target = String(url);
-        requests.push({ url: target, method: init?.method, body: init?.body });
-        if (target === "/api/projects") {
+      vi.fn(async (url: string) => {
+        if (String(url) === "/api/projects") {
           return { ok: true, json: async () => ({ project: { name: "请假审批", code: "qing-jia-shen-pi" } }) };
-        }
-        if (target.endsWith("/members") && !init?.method) {
-          return {
-            ok: true,
-            json: async () => ({
-              members: [
-                { username: "admin", displayName: "管理员", projectAdmin: true },
-                { username: "alice", displayName: "爱丽丝", projectAdmin: false },
-              ],
-            }),
-          };
-        }
-        if (target.endsWith("/grants") && !init?.method) {
-          return {
-            ok: true,
-            json: async () => ({
-              access: {
-                menus: [{ code: "qing-jia-dan", name: "请假单", parent_code: null }],
-                roles: [{ name: "审批人", members: ["alice"] }],
-                grants: [
-                  { principal_type: "role", principal_name: "审批人", menu_code: "qing-jia-dan", action: "访问" },
-                  { principal_type: "user", principal_name: "alice", menu_code: "qing-jia-dan", action: "访问" },
-                ],
-              },
-            }),
-          };
         }
         return { ok: true, json: async () => ({}) };
       }),
@@ -832,30 +692,8 @@ describe("portal shell", () => {
     expect(screen.getByTestId("platform/project/code")).toHaveAttribute("placeholder", "例如 qing-jia-shen-pi");
     fireEvent.change(screen.getByTestId("platform/project/name"), { target: { value: "请假审批" } });
     fireEvent.click(screen.getByTestId("platform/project/save"));
-    fireEvent.click(await screen.findByTestId("platform/project/access"));
-    expect(await screen.findByTestId("platform/access/page")).toHaveTextContent("授权管理");
-    expect(screen.getByTestId("platform/access/member-row-alice")).toHaveTextContent("爱丽丝（alice）");
-    expect(screen.getByTestId("platform/access/role-row-审批人")).toHaveTextContent("alice");
-    expect(screen.getByTestId("platform/access/grant-row-user-alice-qing-jia-dan-访问")).toHaveTextContent("用户 alice");
-
-    fireEvent.click(screen.getByTestId("platform/access/grant-remove-user-alice-qing-jia-dan-访问"));
-    await vi.waitFor(() => {
-      expect(
-        requests.some((item) => item.url.endsWith("/grants") && item.method === "DELETE" && item.body?.includes('"principalName":"alice"')),
-      ).toBe(true);
-    });
-    fireEvent.click(screen.getByTestId("platform/access/member-remove-alice"));
-    await vi.waitFor(() => {
-      expect(requests.some((item) => item.url.endsWith("/members/alice") && item.method === "DELETE")).toBe(true);
-    });
-    fireEvent.click(screen.getByTestId("platform/access/role-unassign-审批人-alice"));
-    await vi.waitFor(() => {
-      expect(
-        requests.some((item) => item.url.endsWith("/roles/assign") && item.method === "DELETE" && item.body?.includes('"role":"审批人"')),
-      ).toBe(true);
-    });
-    fireEvent.click(screen.getByTestId("platform/access/back"));
     expect(await screen.findByTestId("platform/project/draft")).toBeInTheDocument();
+    expect(screen.queryByTestId("platform/project/access")).toBeNull();
     vi.unstubAllGlobals();
   });
 

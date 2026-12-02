@@ -1281,7 +1281,13 @@ export async function buildServer(options?: {
         actor,
         session.projectCode,
         String((request.body as { body?: string } | undefined)?.body ?? ""),
-        { model: modelClient, executor: testExecutor, sessionId: session.id },
+        {
+          model: modelClient,
+          executor: testExecutor,
+          sessionId: session.id,
+          provisioner: databaseProvisioner,
+          imageBuilder,
+        },
       );
       if ("reason" in result) {
         return reply.code(result.status).send({ reason: result.reason });
@@ -1587,9 +1593,9 @@ export async function buildServer(options?: {
         actor,
         (request.params as { code: string }).code,
         request.body as { name?: string; arguments?: Record<string, unknown> },
-        testExecutor,
+        { executor: testExecutor, provisioner: databaseProvisioner, imageBuilder },
       );
-      if ("reason" in result) {
+      if ("reason" in result && "status" in result) {
         return reply.code(result.status).send({ reason: result.reason });
       }
       return reply.code(201).send(result);

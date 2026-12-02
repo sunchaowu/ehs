@@ -10,7 +10,7 @@ import { dispatchProjectTestRun, dispatchReplayTestRun } from "./node-tests.js";
 import { normalizeUserCase } from "./test-cases.js";
 import { replayTestRun, runProjectTests, type TestRunResult } from "./test-runs.js";
 import { createModelClient, type ChatMessage, type ModelClient, type ToolCall } from "./llm.js";
-import { createProject } from "./projects.js";
+import { addProjectMember, createProject, removeProjectMember } from "./projects.js";
 import { requirementSystemPrompt } from "./requirement-session.js";
 import { sessionToolDefinitions } from "./requirement-tools.js";
 import { diffSolution, type DraftGrant, type SolutionChange } from "./solution-diff.js";
@@ -672,7 +672,13 @@ export async function postRequirementMessage(
   actor: PublicUser,
   projectCode: string,
   body: string,
-  options: { model?: ModelClient; executor?: TestExecutor; sessionId?: string } = {},
+  options: {
+    model?: ModelClient;
+    executor?: TestExecutor;
+    sessionId?: string;
+    provisioner?: DatabaseProvisioner;
+    imageBuilder?: ImageBuilder;
+  } = {},
 ): Promise<{ stored: true; reply: string; sessionId: string } | { reason: string; status: number }> {
   const config = await database.readConfig();
   if (!config["model.baseUrl"] || !config["model.name"] || !config["model.apiKey"]) {
@@ -739,7 +745,11 @@ export async function postRequirementMessage(
     }
     messages.push({ role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls });
     for (const call of message.tool_calls) {
-      const outcome = await invokeSessionTool(database, actor, projectCode, call, options.executor);
+      const outcome = await invokeSessionTool(database, actor, projectCode, call, {
+        executor: options.executor,
+        provisioner: options.provisioner,
+        imageBuilder: options.imageBuilder,
+      });
       messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(outcome) });
     }
   }
@@ -758,7 +768,7 @@ async function invokeSessionTool(
   actor: PublicUser,
   projectCode: string,
   call: ToolCall,
-  executor?: TestExecutor,
+  options: { executor?: TestExecutor; provisioner?: DatabaseProvisioner; imageBuilder?: ImageBuilder } = {},
 ): Promise<unknown> {
   let args: Record<string, unknown> = {};
   try {
@@ -773,7 +783,7 @@ async function invokeSessionTool(
       containerGroup: typeof args.containerGroup === "string" ? args.containerGroup : undefined,
     });
   }
-  return applyTool(database, actor, projectCode, { name: call.function.name, arguments: args }, executor);
+  return applyTool(database, actor, projectCode, { name: call.function.name, arguments: args }, options);
 }
 
 export async function listRequirementMessages(
@@ -814,8 +824,9 @@ export async function applyTool(
   actor: PublicUser,
   projectCode: string,
   call: { name?: string; arguments?: Record<string, unknown> },
-  executor?: TestExecutor,
-): Promise<{ recorded: true } | { reason: string; status: number } | TestRunResult | { runId: string; status: string; node: string }> {
+  options: { executor?: TestExecutor; provisioner?: DatabaseProvisioner; imageBuilder?: ImageBuilder } = {},
+) {
+  const { executor, provisioner, imageBuilder } = options;
   const name = call.name ?? "";
   const args = call.arguments ?? {};
   if (name === "run_tests") {
@@ -853,6 +864,55 @@ export async function applyTool(
   const project = await managedProject(database, actor, projectCode);
   if ("reason" in project) {
     return project;
+  }
+  if (name === "confirm_solution") {
+    return confirmSolution(database, actor, projectCode);
+  }
+  if (name === "build_candidate") {
+    if (!imageBuilder) {
+      return { reason: "镜像构建器未配置", status: 409 };
+    }
+    return buildProjectImage(database, { id: project.id, code: projectCode }, imageBuilder);
+  }
+  if (name === "confirm_publication") {
+    if (!provisioner) {
+      return { reason: "发布执行器未配置", status: 409 };
+    }
+    return confirmPublication(database, actor, projectCode, provisioner);
+  }
+  if (name === "revoke_grant") {
+    const result = await revokeGrant(database, actor, projectCode, {
+      principalType: stringArg(args.principalType) === "user" ? "user" : "role",
+      principalName: stringArg(args.principalName),
+      menu: stringArg(args.menu),
+      action: stringArg(args.action),
+    });
+    return "reason" in result ? result : { recorded: true };
+  }
+  if (name === "assign_role") {
+    const result = await assignRole(database, actor, projectCode, {
+      role: stringArg(args.role),
+      username: stringArg(args.username),
+    });
+    return "reason" in result ? result : { recorded: true };
+  }
+  if (name === "unassign_role") {
+    const result = await unassignRole(database, actor, projectCode, {
+      role: stringArg(args.role),
+      username: stringArg(args.username),
+    });
+    return "reason" in result ? result : { recorded: true };
+  }
+  if (name === "add_project_member") {
+    const result = await addProjectMember(database, actor, projectCode, {
+      username: stringArg(args.username),
+      projectAdmin: args.projectAdmin === true,
+    });
+    return "reason" in result ? result : { recorded: true };
+  }
+  if (name === "remove_project_member") {
+    const result = await removeProjectMember(database, actor, projectCode, stringArg(args.username));
+    return "reason" in result ? result : { recorded: true };
   }
   if (name === "add_menu") {
     const result = await addMenu(database, actor, projectCode, { name: stringArg(args.name), parent: stringArg(args.parent) });
