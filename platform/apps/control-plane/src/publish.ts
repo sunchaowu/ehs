@@ -8,7 +8,8 @@ import pg from "pg";
 export type ImageBuilder = (input: ImageBuildInput) => Promise<{ digest: string } | { reason: string }>;
 export type DatabaseProvisioner = (input: { adminUrl: string; databaseName: string }) => Promise<{ created: true } | { reason: string }>;
 
-const digestPattern = /^sha256:[a-f0-9]{64}$/;
+// buildProjectImage 保存的是节点可直接 docker pull 的引用：仓库@sha256:...（历史数据也可能只有摘要）。
+const imageReferencePattern = /(?:^|@)sha256:[a-f0-9]{64}$/;
 
 export async function buildProjectImage(
   database: SystemDatabase,
@@ -47,7 +48,7 @@ export async function buildProjectImage(
   if ("reason" in built) {
     return { reason: built.reason, status: 409 };
   }
-  if (!digestPattern.test(built.digest)) {
+  if (!imageReferencePattern.test(built.digest)) {
     return { reason: "镜像摘要无效", status: 409 };
   }
   await database.query(
